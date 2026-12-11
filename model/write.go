@@ -809,7 +809,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		}
 	}
 	conn := db.From(ctx)
-	values, err := s.encrypting(values)
+	values, err := s.wrapping(values)
 	if err != nil {
 		return err
 	}
@@ -859,7 +859,7 @@ func (s *schema) readBack(ctx context.Context, conn *db.DB, v reflect.Value, key
 // update sets values on the model's row and scans the returned columns of
 // the stored row into v. Nil returned means every column of the model.
 func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, returned []string) error {
-	values, err := s.encrypting(values)
+	values, err := s.wrapping(values)
 	if err != nil {
 		return err
 	}

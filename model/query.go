@@ -805,7 +805,7 @@ func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error
 	if len(values) == 0 {
 		return 0, nil
 	}
-	values, err := b.schema.encrypting(b.schema.touched(ctx, values))
+	values, err := b.schema.wrapping(b.schema.touched(ctx, values))
 	if err != nil {
 		return 0, err
 	}

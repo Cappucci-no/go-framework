@@ -271,7 +271,7 @@ type User struct {
 }
 ```
 
-`model.Create` serializes the value as JSON, and reading the model decodes it into `user.Preferences.V`. To update a single nested key in place without replacing the entire JSON document, use arrow notation (`column->key`) in [`model.Update`](#updating-models). Calling `model.Update` writes the change in SQL and reloads the column on the struct, while calling `Update` on a query updates all matching rows in a single statement:
+`model.Create` serializes the value as JSON, and reading the model decodes it into `user.Preferences.V`. In `model.Update`, `model.Query[T]().Update`, `model.FirstOrCreate`, and `model.UpdateOrCreate`, you can pass the wrapped value (or a pointer to one, or a `validation.Sometimes` field) directly in `db.Values` without wrapping it in `db.NewJSON`. To update a single nested key in place without replacing the entire JSON document, use arrow notation (`column->key`) in [`model.Update`](#updating-models). Calling `model.Update` writes the change in SQL and reloads the column on the struct, while calling `Update` on a query updates all matching rows in a single statement:
 
 ```go
 err := model.Update(r, &user, db.Values{"preferences->theme": "dark"})

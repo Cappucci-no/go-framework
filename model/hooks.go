@@ -132,7 +132,7 @@ func assign(field reflect.Value, value any) error {
 		}
 		field.Set(p)
 	default:
-		if encrypted, err := fillEncrypted(field, value); encrypted {
+		if wrapped, err := fillWrapped(field, value); wrapped {
 			return err
 		}
 		return fmt.Errorf("a %s isn't a %s", v.Type(), t)
