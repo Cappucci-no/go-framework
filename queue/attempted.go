@@ -14,7 +14,9 @@ type Attempted struct {
 	Outcome Outcome
 	// Delay is the release delay when Outcome is [Released].
 	Delay time.Duration
-	// Err is the error returned by the job when Outcome is [Failed].
+	// Err is the error the attempt ended with, if any. It is non-nil when
+	// Outcome is [Failed], and when Outcome is [Released] because a rate limit
+	// released the job.
 	Err error
 	// Retryable reports whether a worker would retry this failure if the job's
 	// options allow another attempt.

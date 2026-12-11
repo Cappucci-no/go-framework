@@ -801,6 +801,9 @@ func TestAnAttemptOverItsRateLimitIsReleasedAsTheWorkerReleasesIt(t *testing.T) 
 	if limited.Delay <= 0 || limited.Delay > time.Minute {
 		t.Errorf("the job was released for %s, want the rate limit's wait of up to a minute", limited.Delay)
 	}
+	if _, ok := errors.AsType[*rate.TooManyAttemptsError](limited.Err); !ok {
+		t.Errorf("limited.Err = %v, want *rate.TooManyAttemptsError", limited.Err)
+	}
 
 	brief := briefLimitedJob{limitedJob{Key: t.Name() + "-brief"}}
 	client.Attempt(brief).AssertSucceeded()

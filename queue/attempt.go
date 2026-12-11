@@ -274,7 +274,7 @@ func (r result) waitForLimit(ctx context.Context, p *payload, options Options) r
 		return r.outlived(p)
 	}
 
-	return result{kind: ranReleased, delay: delay}
+	return result{kind: ranReleased, delay: delay, err: r.err}
 }
 
 // withinRetryFor turns a failure that may be retried into a failure for

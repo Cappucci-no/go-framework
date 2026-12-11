@@ -44,6 +44,10 @@ type JobProcessed struct {
 	Outcome Outcome
 	// Duration is the total elapsed time to process and settle the job.
 	Duration time.Duration
+	// Err is the error the attempt ended with, if any. It is non-nil when
+	// Outcome is [Retrying] or [Failed], and when Outcome is [Released]
+	// because a rate limit released the job.
+	Err error
 }
 
 // JobFailed is emitted after a job fails permanently on a worker.
@@ -139,7 +143,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	if res.kind == ranFailed {
 		processed.Err = res.err
 	}
-	w.q.emit(ctx, JobProcessed{Job: info(p, pl), Outcome: outcome, Duration: processed.Duration})
+	w.q.emit(ctx, JobProcessed{Job: info(p, pl), Outcome: outcome, Duration: processed.Duration, Err: res.err})
 
 	return processed, nil
 }

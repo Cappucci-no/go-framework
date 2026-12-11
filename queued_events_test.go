@@ -18,6 +18,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/queue"
 	"go.laravel.com/queuetest"
+	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 )
@@ -198,7 +199,11 @@ func TestTheWorkersQueueEventsReachTheApplicationsListeners(t *testing.T) {
 			Listeners: []laravel.Listener{
 				laravel.ListenQueued(queueReceipt(key)),
 				laravel.Listen(func(_ context.Context, e queue.JobProcessed) error {
-					note(key, fmt.Sprintf("processed %s on %s: %s", e.Job.Name, e.Job.Queue, e.Outcome))
+					line := fmt.Sprintf("processed %s on %s: %s", e.Job.Name, e.Job.Queue, e.Outcome)
+					if e.Err != nil {
+						line += " (" + e.Err.Error() + ")"
+					}
+					note(key, line)
 					return nil
 				}),
 				laravel.Listen(func(_ context.Context, e queue.JobFailed) error {
@@ -222,10 +227,73 @@ func TestTheWorkersQueueEventsReachTheApplicationsListeners(t *testing.T) {
 		name := "go.laravel.com_test.receiptJob"
 		want := []string{
 			"receipt 3 for Taylor", "processed " + name + " on emails: " + queue.Succeeded.String(),
-			"receipt 3 for Failing", "failed: the mail server is down", "job failed: the mail server is down", "processed " + name + " on emails: " + queue.Failed.String(),
+			"receipt 3 for Failing", "failed: the mail server is down", "job failed: the mail server is down", "processed " + name + " on emails: " + queue.Failed.String() + " (the mail server is down)",
 		}
 		if diff := cmp.Diff(want, noted(key)); diff != "" {
 			t.Errorf("noted (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestJobProcessedReportsAttemptErrors(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		key := noteKey(t)
+		var rateLimitedErr error
+		options := queueOptions(cfg)
+		options.Listeners = []laravel.Listener{
+			laravel.Listen(func(_ context.Context, e queue.JobProcessed) error {
+				line := fmt.Sprintf("%s %s", jobLabelOf(e.Job.Name), e.Outcome)
+				if e.Err != nil {
+					line += ": " + e.Err.Error()
+				}
+				if e.Outcome == queue.Released && e.Err != nil {
+					rateLimitedErr = e.Err
+				}
+				note(key, line)
+				return nil
+			}),
+			laravel.Listen(func(_ context.Context, e queue.JobFailed) error {
+				note(key, fmt.Sprintf("%s failed for good: %v", jobLabelOf(e.Job.Name), e.Err))
+				return nil
+			}),
+		}
+		client := laraveltest.New(t, options)
+		client.TravelTo(time.Date(2030, time.March, 4, 9, 0, 0, 0, time.UTC))
+
+		// Manual release reports nil Err; rate-limited release reports TooManyAttemptsError.
+		if _, err := queue.Dispatch(client.Context(), pollJob{Key: key + "/poll"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queue.Bulk(client.Context(), limitedJob{Key: key + "/limit"}, limitedJob{Key: key + "/limit"}); err != nil {
+			t.Fatal(err)
+		}
+		// Retrying reports the attempt error; running out of RetryFor matches JobFailed.Err.
+		retryJob := optionsJob{Key: key + "/retry", Options: queue.Options{RetryFor: time.Hour, Backoff: []time.Duration{40 * time.Minute}}}
+		if _, err := queue.Dispatch(client.Context(), retryJob); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		client.Travel(41 * time.Minute)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		if _, ok := errors.AsType[*rate.TooManyAttemptsError](rateLimitedErr); !ok {
+			t.Errorf("rate-limited JobProcessed.Err = %v, want *rate.TooManyAttemptsError", rateLimitedErr)
+		}
+		expiredErr := "queue: go.laravel.com_test.optionsJob has run out of its RetryFor, so it won't be retried: not yet"
+		want := []string{
+			"pollJob released",
+			"limitedJob succeeded",
+			"limitedJob released: Too Many Attempts.",
+			"optionsJob retrying: not yet",
+			"pollJob released",
+			"limitedJob succeeded",
+			"optionsJob failed for good: " + expiredErr,
+			"optionsJob failed: " + expiredErr,
+		}
+		if diff := cmp.Diff(want, noted(key)); diff != "" {
+			t.Errorf("events (-want +got):\n%s", diff)
 		}
 	})
 }
