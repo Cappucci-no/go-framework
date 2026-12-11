@@ -7,6 +7,7 @@
     - [Defining more connections](#defining-more-connections)
     - [Time precision](#time-precision)
     - [Driver options](#driver-options)
+    - [Short-lived passwords](#short-lived-passwords)
 - [Running queries](#running-queries)
     - [Running a select query](#running-a-select-query)
     - [Running insert, update, and delete statements](#running-insert-update-and-delete-statements)
@@ -183,6 +184,100 @@ DATABASE_URL=mysql://app:secret@db.internal/app?tls=true
 ```
 
 PostgreSQL takes the same parameters as its `psql` tool, such as `sslmode` and `connect_timeout`. MySQL and MariaDB take the [options of Go's MySQL driver](https://github.com/go-sql-driver/mysql#parameters), including `tls` and `timeout`. If your password contains characters like `@`, `/`, or `:`, percent-encode it in the URL, so `p@ss` becomes `p%40ss`.
+
+<a name="short-lived-passwords"></a>
+### Short-lived passwords
+
+Some databases log in with a password that expires, such as an [IAM authentication token](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html) for Amazon RDS or Aurora, which is valid for 15 minutes, or a password that a secrets manager rotates. Instead of putting the password in `DATABASE_URL`, set `Password` on `cfg.Database` or a named `config.Connection` in your `configure` function. The pool calls it each time it opens a new physical connection, with the caller's context and the host, port, and user that connection logs in to:
+
+```go
+// bootstrap/app.go
+package bootstrap
+
+import (
+	"context"
+
+	"go.laravel.com/config"
+)
+
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Database.Password = func(
+		ctx context.Context,
+		req config.PasswordRequest,
+	) (string, error) {
+		return fetchPassword(ctx, req.Host, req.Port, req.Username)
+	}
+}
+```
+
+The callback only runs when a connection opens, so a connection that has logged in keeps working after its password expires. It receives the caller's context, so cancellation and deadlines stop a stalled provider, and any error it returns fails the query with `db.ErrPassword` wrapping your error. Each writer and read replica host receives its own `config.PasswordRequest`, so a token signed for one host is never reused for another. Schema dumps and loads pass the callback's password to `pg_dump`, `psql`, `mysqldump`, and `mysql` as well. SQLite connections don't log in with a password and reject a `Password` callback.
+
+For RDS and Aurora, the AWS SDK's `auth.BuildAuthToken` signs IAM authentication tokens without a network call. Leave the password out of `DATABASE_URL` and require TLS, which IAM authentication needs:
+
+```ini
+DATABASE_URL=postgres://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem
+```
+
+Then attach a `Password` callback in `bootstrap/app.go` that signs a fresh token for each new connection:
+
+```go
+// bootstrap/app.go
+package bootstrap
+
+import (
+	"context"
+	"net"
+	"strconv"
+	"sync"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/rds/auth"
+	"go.laravel.com/config"
+)
+
+func configure(cfg *config.Config, env *config.Env) {
+	var (
+		mu     sync.Mutex
+		awsCfg aws.Config
+		loaded bool
+	)
+
+	cfg.Database.Password = func(
+		ctx context.Context,
+		req config.PasswordRequest,
+	) (string, error) {
+		mu.Lock()
+		if !loaded {
+			loadedCfg, err := awsconfig.LoadDefaultConfig(ctx)
+			if err != nil {
+				mu.Unlock()
+				return "", err
+			}
+			awsCfg = loadedCfg
+			loaded = true
+		}
+		current := awsCfg
+		mu.Unlock()
+
+		endpoint := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
+
+		return auth.BuildAuthToken(
+			ctx,
+			endpoint,
+			current.Region,
+			req.Username,
+			current.Credentials,
+		)
+	}
+}
+```
+
+For MySQL or Aurora MySQL IAM authentication, include `allowCleartextPasswords=true` alongside mandatory TLS (such as `tls=true` or a registered TLS config carrying the RDS CA bundle):
+
+```ini
+DATABASE_URL=mysql://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?tls=true&allowCleartextPasswords=true
+```
 
 <a name="running-queries"></a>
 ## Running queries

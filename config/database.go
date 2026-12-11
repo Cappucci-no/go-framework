@@ -1,11 +1,24 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// PasswordRequest identifies the database server and user that a new physical
+// connection logs in to, passed to [Connection.Password].
+type PasswordRequest struct {
+	// Host is the server's hostname or IP address, or the path of its Unix
+	// socket.
+	Host string
+	// Port is the server's TCP port.
+	Port int
+	// Username is the database user the connection logs in as.
+	Username string
+}
 
 // Database holds the application's database connection settings. Its
 // embedded [Connection] is the default database, read from DATABASE_URL,
@@ -70,6 +83,14 @@ type Connection struct {
 	// Init lists SQL statements executed on each new connection opened by the
 	// pool (such as "set search_path to app, public" or SQLite PRAGMAs).
 	Init []string
+	// Password returns the password for each new physical connection instead
+	// of the URL's password. Use it for credentials that expire, such as an
+	// Amazon RDS or Aurora IAM authentication token, or that a secrets manager
+	// rotates. It runs with the caller's context whenever a pool opens a new
+	// connection, and not when an idle connection is reused. Each writer and
+	// read replica host receives its own [PasswordRequest]. SQLite connections
+	// refuse a Password callback.
+	Password func(ctx context.Context, req PasswordRequest) (string, error)
 }
 
 // Sticky controls whether a request's or command's reads use the writer

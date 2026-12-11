@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/dbpool"
 )
@@ -43,19 +44,38 @@ func (driver) Schemes() []string {
 // Open reads the URL as psql does. Sessions are in UTC unless the URL sets
 // timezone, so CURRENT_TIMESTAMP is the time that Go reads back.
 func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
-	config, err := pgx.ParseConfig(cfg.URL)
+	pgxConfig, err := pgx.ParseConfig(cfg.URL)
 	if err != nil {
 		return nil, 0, err
 	}
-	if _, set := config.RuntimeParams["timezone"]; !set {
-		config.RuntimeParams["timezone"] = "UTC"
+	if _, set := pgxConfig.RuntimeParams["timezone"]; !set {
+		pgxConfig.RuntimeParams["timezone"] = "UTC"
 	}
 	policy := dbpool.Policy{
 		IdleTimeout: cfg.IdleTimeout,
 		MaxLifetime: cfg.MaxLifetime,
 		PingAfter:   time.Second,
 	}
-	pgxConnector := stdlib.GetConnector(*config, stdlib.OptionAfterConnect(encodeExactly), stdlib.OptionShouldPing(noPing))
+	opts := []stdlib.OptionOpenDB{
+		stdlib.OptionAfterConnect(encodeExactly),
+		stdlib.OptionShouldPing(noPing),
+	}
+	if cfg.Password != nil {
+		opts = append(opts, stdlib.OptionBeforeConnect(func(ctx context.Context, connConfig *pgx.ConnConfig) error {
+			password, err := cfg.ResolvePassword(ctx, config.PasswordRequest{
+				Host:     connConfig.Host,
+				Port:     int(connConfig.Port),
+				Username: connConfig.User,
+			})
+			if err != nil {
+				return err
+			}
+			connConfig.Password = password
+
+			return nil
+		}))
+	}
+	pgxConnector := stdlib.GetConnector(*pgxConfig, opts...)
 	pool := sql.OpenDB(cfg.WrapConnector(connector{Connector: pgxConnector, policy: policy}))
 	cfg.Apply(pool)
 

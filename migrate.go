@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/schemadump"
@@ -292,6 +293,9 @@ type migrationTarget struct {
 	conn *db.DB
 	// url is the writer's URL, where a missing database is created.
 	url string
+	// password returns the writer's password when the connection uses a
+	// password provider instead of a static password in url.
+	password func(ctx context.Context, req config.PasswordRequest) (string, error)
 	// connection is the connection's name: the one --database gives, the
 	// configured default, or default. Its schema dump is named for it.
 	connection string
@@ -303,7 +307,12 @@ type migrationTarget struct {
 func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	if name == "" {
 		database := a.Config().Database
-		return migrationTarget{a.db, cmp.Or(database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
+		return migrationTarget{
+			conn:       a.db,
+			url:        cmp.Or(database.WriteURL, database.URL),
+			password:   database.Password,
+			connection: cmp.Or(database.Default, "default"),
+		}, nil
 	}
 	connection, ok := a.Config().Database.Connections[name]
 	if !ok {
@@ -315,7 +324,12 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 		return migrationTarget{}, fmt.Errorf("database connection `%s` isn't defined; the connections are `%s`", name, strings.Join(names, "`, `"))
 	}
 
-	return migrationTarget{a.connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
+	return migrationTarget{
+		conn:       a.connection(name),
+		url:        cmp.Or(connection.WriteURL, connection.URL),
+		password:   connection.Password,
+		connection: name,
+	}, nil
 }
 
 // schemaDump returns the schema dump that migrate loads into the target
@@ -374,7 +388,7 @@ func (a *App) createMissingDatabase(ctx context.Context, c *console.Console, tar
 		}
 	}
 
-	if err := db.CreateDatabase(ctx, db.Config{URL: target.url}, a.drivers...); err != nil {
+	if err := db.CreateDatabase(ctx, db.Config{URL: target.url, Password: target.password}, a.drivers...); err != nil {
 		return err
 	}
 	c.Success("Database `" + name + "` created.")

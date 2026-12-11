@@ -23,7 +23,7 @@ func TestHoldKeepsTheLockPastTheDefaultIdleTimeout(t *testing.T) {
 			}
 
 			synctest.Test(t, func(t *testing.T) {
-				holder, err := hold(t.Context(), server.url, drivers)
+				holder, err := hold(t.Context(), server.url, nil, drivers)
 				if err != nil || holder == nil {
 					t.Fatalf("first hold returned (%v, %v), want a lock holder", holder, err)
 				}
@@ -32,7 +32,7 @@ func TestHoldKeepsTheLockPastTheDefaultIdleTimeout(t *testing.T) {
 				time.Sleep(6 * time.Minute)
 				synctest.Wait()
 
-				other, err := hold(t.Context(), server.url, drivers)
+				other, err := hold(t.Context(), server.url, nil, drivers)
 				if err != nil {
 					t.Fatalf("second hold returned error %v", err)
 				}

@@ -12,7 +12,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"go.laravel.com/config"
 )
 
 // A SchemaDump is a database's schema, followed by the rows of its
@@ -72,7 +75,7 @@ func (d *DB) DumpSchema(ctx context.Context, path string, withoutMigrationData b
 func (d *DB) loadSchema(ctx context.Context, dump SchemaDump) error {
 	switch d.dialect {
 	case Postgres:
-		args, env, err := d.postgresArguments()
+		args, env, err := d.postgresArguments(ctx)
 		if err != nil {
 			return err
 		}
@@ -86,12 +89,12 @@ func (d *DB) loadSchema(ctx context.Context, dump SchemaDump) error {
 
 		return err
 	case MySQL, MariaDB:
-		options, database, err := d.mysqlOptions()
+		options, database, env, err := d.mysqlOptions(ctx)
 		if err != nil {
 			return err
 		}
 		defer os.Remove(options)
-		_, err = run(ctx, "mysql", []string{"--defaults-extra-file=" + options, "--database=" + database}, nil, dump.Contents)
+		_, err = run(ctx, "mysql", []string{"--defaults-extra-file=" + options, "--database=" + database}, env, dump.Contents)
 
 		return err
 	}
@@ -120,7 +123,7 @@ func (d *DB) closeIdleConnections() {
 }
 
 func (d *DB) dumpPostgres(ctx context.Context, migrationData bool) ([]byte, error) {
-	args, env, err := d.postgresArguments()
+	args, env, err := d.postgresArguments(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +146,7 @@ func (d *DB) dumpPostgres(ctx context.Context, migrationData bool) ([]byte, erro
 
 // postgresArguments returns the connection arguments of pg_dump, pg_restore,
 // and psql, and their environment, which holds the password.
-func (d *DB) postgresArguments() (args, env []string, err error) {
+func (d *DB) postgresArguments(ctx context.Context) (args, env []string, err error) {
 	u, err := url.Parse(d.url)
 	if err != nil {
 		return nil, nil, fmt.Errorf("db: the database URL isn't valid: %w", errors.Unwrap(err))
@@ -157,9 +160,22 @@ func (d *DB) postgresArguments() (args, env []string, err error) {
 		}
 	}
 
+	host := cmp.Or(u.Hostname(), query.Get("host"))
+	port := cmp.Or(u.Port(), query.Get("port"))
+	if d.password != nil {
+		password, err = resolvePassword(ctx, d.password, config.PasswordRequest{
+			Host:     cmp.Or(host, "localhost"),
+			Port:     parsePort(port, 5432),
+			Username: user,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	for flag, value := range map[string]string{
-		"--host":     cmp.Or(u.Hostname(), query.Get("host")),
-		"--port":     cmp.Or(u.Port(), query.Get("port")),
+		"--host":     host,
+		"--port":     port,
 		"--username": user,
 		"--dbname":   cmp.Or(strings.TrimPrefix(u.Path, "/"), query.Get("dbname")),
 	} {
@@ -186,7 +202,7 @@ const (
 )
 
 func (d *DB) dumpMySQL(ctx context.Context, migrationData bool) ([]byte, error) {
-	options, database, err := d.mysqlOptions()
+	options, database, env, err := d.mysqlOptions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +217,7 @@ func (d *DB) dumpMySQL(ctx context.Context, migrationData bool) ([]byte, error) 
 	// mysqldump retries without each option that the client rejects.
 	mysqldump := func(args ...string) ([]byte, error) {
 		for {
-			out, err := run(ctx, "mysqldump", slices.Concat(base, args), nil, nil)
+			out, err := run(ctx, "mysqldump", slices.Concat(base, args), env, nil)
 			message := fmt.Sprint(err)
 			switch {
 			case err != nil && slices.Contains(base, mysqlColumnStatistics) && (strings.Contains(message, "column-statistics") || strings.Contains(message, "column_statistics")):
@@ -229,12 +245,12 @@ func (d *DB) dumpMySQL(ctx context.Context, migrationData bool) ([]byte, error) 
 
 // mysqlOptions writes the connection's credentials to a temporary option
 // file that only its owner can read, for mysqldump and mysql to read with
-// --defaults-extra-file, and returns its path and the database's name. The
-// caller removes the file.
-func (d *DB) mysqlOptions() (path, database string, err error) {
+// --defaults-extra-file, and returns its path, the database's name, and any
+// extra client environment variables. The caller removes the file.
+func (d *DB) mysqlOptions(ctx context.Context) (path, database string, env []string, err error) {
 	u, err := url.Parse(d.url)
 	if err != nil {
-		return "", "", fmt.Errorf("db: the database URL isn't valid: %w", errors.Unwrap(err))
+		return "", "", nil, fmt.Errorf("db: the database URL isn't valid: %w", errors.Unwrap(err))
 	}
 	user, password := "", ""
 	if u.User != nil {
@@ -242,22 +258,58 @@ func (d *DB) mysqlOptions() (path, database string, err error) {
 		password, _ = u.User.Password()
 	}
 
+	host := cmp.Or(u.Hostname(), "127.0.0.1")
+	port := cmp.Or(u.Port(), "3306")
+	if d.password != nil {
+		password, err = resolvePassword(ctx, d.password, config.PasswordRequest{
+			Host:     host,
+			Port:     parsePort(port, 3306),
+			Username: user,
+		})
+		if err != nil {
+			return "", "", nil, err
+		}
+	}
+	if cleartextEnabled(u.Query().Get("allowCleartextPasswords")) {
+		// LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN=1 works with MySQL's mysql and
+		// mysqldump clients without failing on MariaDB's mysqldump, which
+		// rejects --enable-cleartext-plugin.
+		env = append(env, "LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN=1")
+	}
+
 	// Go's MySQL driver connects over TCP, so the client does too, even
 	// to localhost.
 	options := fmt.Sprintf("[client]\nprotocol=tcp\nhost=%s\nport=%s\nuser=%s\npassword=%s\n",
-		optionValue(cmp.Or(u.Hostname(), "127.0.0.1")), optionValue(cmp.Or(u.Port(), "3306")), optionValue(user), optionValue(password))
+		optionValue(host), optionValue(port), optionValue(user), optionValue(password))
 
 	file, err := os.CreateTemp("", "laravel-mysql-*.cnf")
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	_, err = file.WriteString(options)
 	if err := errors.Join(err, file.Close()); err != nil {
 		_ = os.Remove(file.Name())
-		return "", "", err
+		return "", "", nil, err
 	}
 
-	return file.Name(), strings.TrimPrefix(u.Path, "/"), nil
+	return file.Name(), strings.TrimPrefix(u.Path, "/"), env, nil
+}
+
+func parsePort(raw string, fallback int) int {
+	if port, err := strconv.Atoi(raw); err == nil && port > 0 {
+		return port
+	}
+
+	return fallback
+}
+
+func cleartextEnabled(raw string) bool {
+	switch strings.ToLower(raw) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 // optionValue quotes a value for a MySQL option file.

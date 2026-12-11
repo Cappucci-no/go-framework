@@ -205,6 +205,31 @@ type Config struct {
 	// (including read replicas), such as "set search_path to app, public" or
 	// SQLite PRAGMAs. If any statement fails, opening the connection fails.
 	Init []string
+	// Password returns the password for each new physical connection instead
+	// of the URL's password. It runs with the caller's context whenever a pool
+	// opens a new connection (including read replicas, schema dumps, and
+	// missing-database creation), and not when an idle connection is reused.
+	// SQLite connections refuse a Password callback.
+	Password func(ctx context.Context, req config.PasswordRequest) (string, error)
+}
+
+// ErrPassword wraps errors returned by a [Config.Password] callback.
+var ErrPassword = errors.New("db: password provider failed")
+
+// ResolvePassword calls [Config.Password] for req and wraps any returned error
+// with [ErrPassword]. Drivers call ResolvePassword inside their before-connect
+// hooks.
+func (cfg Config) ResolvePassword(ctx context.Context, req config.PasswordRequest) (string, error) {
+	return resolvePassword(ctx, cfg.Password, req)
+}
+
+func resolvePassword(ctx context.Context, provider func(context.Context, config.PasswordRequest) (string, error), req config.PasswordRequest) (string, error) {
+	password, err := provider(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrPassword, err)
+	}
+
+	return password, nil
 }
 
 // WrapConnector wraps connector so every new connection opened by the pool
@@ -296,6 +321,7 @@ type database struct {
 	// path, for the command-line clients that dump and load a schema.
 	url, basePath string
 	init          []string
+	password      func(ctx context.Context, req config.PasswordRequest) (string, error)
 	// precision is how finely the connection keeps times, and digits is
 	// how many fractional digits of seconds that is.
 	precision           time.Duration
@@ -371,6 +397,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 		url:                 cmp.Or(cfg.WriteURL, cfg.URL),
 		basePath:            cfg.BasePath,
 		init:                slices.Clone(cfg.Init),
+		password:            cfg.Password,
 		precision:           cmp.Or(cfg.TimePrecision, time.Microsecond),
 		digits:              digits,
 		statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
@@ -494,6 +521,7 @@ func (d *DB) Unprepared(ctx context.Context, query string) (sql.Result, error) {
 			URL:            multiURL,
 			MaxConnections: 1,
 			Init:           d.init,
+			Password:       d.password,
 		})
 		if err != nil {
 			return nil, err
@@ -834,7 +862,12 @@ func (d *DB) wrap(query string, err error) error {
 		return nil
 	}
 
-	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: d.driver.Code(err)}
+	failure := d.driver.Failure(err)
+	if failure == OtherFailure && errors.Is(err, ErrPassword) {
+		failure = ConnectionFailure
+	}
+
+	return &QueryError{SQL: query, Err: err, Failure: failure, Code: d.driver.Code(err)}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL

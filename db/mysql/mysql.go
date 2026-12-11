@@ -27,6 +27,7 @@ import (
 
 	driverpkg "github.com/go-sql-driver/mysql"
 
+	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/dbpool"
 )
@@ -66,19 +67,40 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	// with only the address keeps the credentials out of the DSN parser.
 	// The address has to be there, or tls=true checks the certificate
 	// against 127.0.0.1.
-	config, err := driverpkg.ParseDSN("tcp(" + addr + ")/?" + params.Encode())
+	mysqlConfig, err := driverpkg.ParseDSN("tcp(" + addr + ")/?" + params.Encode())
 	if err != nil {
 		return nil, 0, fmt.Errorf("db: the MySQL URL's options aren't valid: %w", err)
 	}
-	config.DBName = strings.TrimPrefix(u.Path, "/")
+	if mysqlConfig.AllowCleartextPasswords && !requiresTLS(mysqlConfig) {
+		return nil, 0, errors.New("db: allowCleartextPasswords requires TLS (such as tls=true, tls=skip-verify, or a registered TLS config)")
+	}
+	mysqlConfig.DBName = strings.TrimPrefix(u.Path, "/")
 	if u.User != nil {
-		config.User = u.User.Username()
-		config.Passwd, _ = u.User.Password()
+		mysqlConfig.User = u.User.Username()
+		mysqlConfig.Passwd, _ = u.User.Password()
 	}
-	if config.Timeout == 0 {
-		config.Timeout = 10 * time.Second
+	if mysqlConfig.Timeout == 0 {
+		mysqlConfig.Timeout = 10 * time.Second
 	}
-	rawConnector, err := driverpkg.NewConnector(config)
+	if cfg.Password != nil {
+		if err := mysqlConfig.Apply(driverpkg.BeforeConnect(func(ctx context.Context, c *driverpkg.Config) error {
+			host, port := hostPort(c.Net, c.Addr)
+			password, err := cfg.ResolvePassword(ctx, config.PasswordRequest{
+				Host:     host,
+				Port:     port,
+				Username: c.User,
+			})
+			if err != nil {
+				return err
+			}
+			c.Passwd = password
+
+			return nil
+		})); err != nil {
+			return nil, 0, err
+		}
+	}
+	rawConnector, err := driverpkg.NewConnector(mysqlConfig)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -96,6 +118,26 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	}
 
 	return pool, dialect, nil
+}
+
+func requiresTLS(c *driverpkg.Config) bool {
+	return c.TLS != nil && !c.AllowFallbackToPlaintext
+}
+
+func hostPort(network, addr string) (string, int) {
+	if network == "unix" {
+		return addr, 0
+	}
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr, 3306
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return host, 3306
+	}
+
+	return host, port
 }
 
 type mysqlConn interface {

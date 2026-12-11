@@ -323,14 +323,22 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 
 	sqlite := strings.HasPrefix(databaseURL, "sqlite:")
+	var password func(ctx context.Context, req config.PasswordRequest) (string, error)
+	if !sqlite {
+		if cfg.Database.Default != "" {
+			password = cfg.Database.Connections[cfg.Database.Default].Password
+		} else {
+			password = cfg.Database.Password
+		}
+	}
 	switch {
 	case sqlite:
 		// An in-memory database lives as long as its pool, so the client's
 		// own pool migrates it below.
 	case given:
-		err = migrateOnce(databaseURL, &withPackages, schema)
+		err = migrateOnce(databaseURL, password, &withPackages, schema)
 	default:
-		databaseURL, err = claimCopy(databaseURL, &withPackages, schema, seeds)
+		databaseURL, err = claimCopy(databaseURL, password, &withPackages, schema, seeds)
 		seededOnce = true
 	}
 	if err != nil {
@@ -339,7 +347,7 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 
 	useDatabase(options, databaseURL)
 
-	conn, err := db.Open(db.Config{URL: databaseURL, Logger: options.Logger, Listener: options.QueryListener, StatementSavepoints: true}, options.Drivers...)
+	conn, err := db.Open(db.Config{URL: databaseURL, Password: password, Logger: options.Logger, Listener: options.QueryListener, StatementSavepoints: true}, options.Drivers...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,15 +502,15 @@ func init() {
 
 // migrateOnce runs the pending migrations on the database at databaseURL
 // the first time a test of the binary needs it.
-func migrateOnce(databaseURL string, options *laravel.Options, schema *db.SchemaDump) error {
+func migrateOnce(databaseURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump) error {
 	return once(databaseURL, func(s *setup) {
-		conn, err := db.Open(db.Config{URL: databaseURL}, options.Drivers...)
+		conn, err := db.Open(db.Config{URL: databaseURL, Password: password}, options.Drivers...)
 		if err != nil {
 			s.err = err
 			return
 		}
 		defer conn.Close()
-		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, options.Drivers)
+		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, password, options.Drivers)
 	}).err
 }
 
@@ -522,12 +530,12 @@ func migrationContext(cfg *config.Config, conn *db.DB) context.Context {
 
 // migrate runs the pending migrations, creating the database first when it
 // doesn't exist.
-func migrate(ctx context.Context, migrator db.Migrator, databaseURL string, drivers []db.Driver) error {
+func migrate(ctx context.Context, migrator db.Migrator, databaseURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), drivers []db.Driver) error {
 	_, err := migrator.Migrate(ctx)
 	if db.FailureOf(err) != db.MissingDatabase {
 		return err
 	}
-	if err := db.CreateDatabase(ctx, db.Config{URL: databaseURL}, drivers...); err != nil {
+	if err := db.CreateDatabase(ctx, db.Config{URL: databaseURL, Password: password}, drivers...); err != nil {
 		return err
 	}
 	_, err = migrator.Migrate(ctx)
@@ -542,7 +550,7 @@ const maxCopies = 64
 // claimCopy returns the URL of the copy of the test database at base that
 // this binary holds, claiming it the first time, and rebuilding it unless
 // this binary built it with the same schema dump.
-func claimCopy(base string, options *laravel.Options, schema *db.SchemaDump, seeds *seeding) (string, error) {
+func claimCopy(base string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump, seeds *seeding) (string, error) {
 	seeded := seeds.once.String()
 	s := once(base, func(s *setup) {
 		ctx := context.Background()
@@ -560,9 +568,9 @@ func claimCopy(base string, options *laravel.Options, schema *db.SchemaDump, see
 		}
 
 		var current bool
-		s.url, s.holder, current, s.err = claim(ctx, base, want, options.Drivers)
+		s.url, s.holder, current, s.err = claim(ctx, base, password, want, options.Drivers)
 		if s.err == nil && !current {
-			s.err = rebuild(ctx, s.url, options, schema, seeds, want)
+			s.err = rebuild(ctx, s.url, password, options, schema, seeds, want)
 		}
 	})
 	if s.err == nil && s.seeded != seeded {
@@ -577,10 +585,10 @@ func claimCopy(base string, options *laravel.Options, schema *db.SchemaDump, see
 // first free copy, which it creates when every copy is held. It reports
 // whether the copy is current, which it is when the same binary built it
 // with the same seeders.
-func claim(ctx context.Context, base string, want build, drivers []db.Driver) (copyURL string, holder *db.DB, current bool, err error) {
+func claim(ctx context.Context, base string, password func(ctx context.Context, req config.PasswordRequest) (string, error), want build, drivers []db.Driver) (copyURL string, holder *db.DB, current bool, err error) {
 	for n := 1; n <= maxCopies; n++ {
 		copyURL := numbered(base, n)
-		holder, err := hold(ctx, copyURL, drivers)
+		holder, err := hold(ctx, copyURL, password, drivers)
 		if db.FailureOf(err) == db.MissingDatabase {
 			break
 		}
@@ -603,12 +611,12 @@ func claim(ctx context.Context, base string, want build, drivers []db.Driver) (c
 
 	for n := 1; n <= maxCopies; n++ {
 		copyURL := numbered(base, n)
-		holder, err := hold(ctx, copyURL, drivers)
+		holder, err := hold(ctx, copyURL, password, drivers)
 		if db.FailureOf(err) == db.MissingDatabase {
-			if err := db.CreateDatabase(ctx, db.Config{URL: copyURL}, drivers...); err != nil {
+			if err := db.CreateDatabase(ctx, db.Config{URL: copyURL, Password: password}, drivers...); err != nil {
 				return "", nil, false, err
 			}
-			holder, err = hold(ctx, copyURL, drivers)
+			holder, err = hold(ctx, copyURL, password, drivers)
 		}
 		if err != nil {
 			return "", nil, false, err
@@ -633,8 +641,8 @@ func numbered(base string, n int) string {
 // hold takes the lock that marks a copy as claimed, on a connection that
 // stays open until the binary exits, when the server releases the lock. It
 // returns nil when another binary holds the copy.
-func hold(ctx context.Context, copyURL string, drivers []db.Driver) (*db.DB, error) {
-	holder, err := db.Open(db.Config{URL: copyURL, MaxConnections: 1, IdleTimeout: -1}, drivers...)
+func hold(ctx context.Context, copyURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), drivers []db.Driver) (*db.DB, error) {
+	holder, err := db.Open(db.Config{URL: copyURL, Password: password, MaxConnections: 1, IdleTimeout: -1}, drivers...)
 	if err != nil {
 		return nil, err
 	}
@@ -714,8 +722,8 @@ func lastBuild(ctx context.Context, conn *db.DB) (build, error) {
 // rebuild drops every table of the copy, loads the schema dump, runs the
 // pending migrations and the SeedOnce seeders, and then records the build,
 // so a rebuild that fails partway runs again.
-func rebuild(ctx context.Context, copyURL string, options *laravel.Options, schema *db.SchemaDump, seeds *seeding, built build) error {
-	conn, err := db.Open(db.Config{URL: copyURL}, options.Drivers...)
+func rebuild(ctx context.Context, copyURL string, password func(ctx context.Context, req config.PasswordRequest) (string, error), options *laravel.Options, schema *db.SchemaDump, seeds *seeding, built build) error {
+	conn, err := db.Open(db.Config{URL: copyURL, Password: password}, options.Drivers...)
 	if err != nil {
 		return err
 	}

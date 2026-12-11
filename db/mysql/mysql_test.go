@@ -79,3 +79,32 @@ func TestTLSChecksTheCertificateAgainstTheURLsHost(t *testing.T) {
 		t.Error("the client sent no TLS hello")
 	}
 }
+
+func TestAllowCleartextPasswordsRequiresTLS(t *testing.T) {
+	rejected := []string{
+		"mysql://root@127.0.0.1/app?allowCleartextPasswords=true",
+		"mysql://root@127.0.0.1/app?tls=false&allowCleartextPasswords=true",
+		"mysql://root@127.0.0.1/app?tls=preferred&allowCleartextPasswords=true",
+		"mysql://root@127.0.0.1/app?tls=true&allowFallbackToPlaintext=true&allowCleartextPasswords=true",
+	}
+	for _, rawURL := range rejected {
+		conn, err := db.Open(db.Config{URL: rawURL}, mysql.Driver)
+		if err == nil {
+			_ = conn.Close()
+			t.Errorf("Open(%q) succeeded, want an error requiring TLS", rawURL)
+		}
+	}
+
+	accepted := []string{
+		"mysql://root@127.0.0.1/app?tls=true&allowCleartextPasswords=true",
+		"mysql://root@127.0.0.1/app?tls=skip-verify&allowCleartextPasswords=true",
+	}
+	for _, rawURL := range accepted {
+		conn, err := db.Open(db.Config{URL: rawURL}, mysql.Driver)
+		if err != nil {
+			t.Errorf("Open(%q) failed: %v", rawURL, err)
+			continue
+		}
+		_ = conn.Close()
+	}
+}
