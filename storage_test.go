@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -280,6 +281,20 @@ func TestDisksAreReachedFromAJobAndATestsContext(t *testing.T) {
 	link, err := storage.Use("public").URL(ctx, "avatars/1.png")
 	if err != nil || link != "http://localhost/storage/avatars/1.png" {
 		t.Errorf("URL outside a request = %q, %v, want the file at APP_URL", link, err)
+	}
+	reportPath, err := storage.Path(ctx, "reports/job.csv")
+	if err != nil {
+		t.Fatalf("storage.Path: %v", err)
+	}
+	if contents, err := os.ReadFile(reportPath); err != nil || string(contents) != "from the job" {
+		t.Errorf("ReadFile(%q) = %q, %v, want %q", reportPath, contents, err, "from the job")
+	}
+	avatarPath, err := storage.Use("public").Path(ctx, "avatars/1.png")
+	if err != nil {
+		t.Fatalf("storage.Use(public).Path: %v", err)
+	}
+	if contents, err := os.ReadFile(avatarPath); err != nil || string(contents) != string(png) {
+		t.Errorf("ReadFile(%q) = %q, %v, want png bytes", avatarPath, contents, err)
 	}
 }
 

@@ -206,6 +206,13 @@ func TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration
 	return from(ctx, "storage.TemporaryUploadURL").TemporaryUploadURL(ctx, path, lifetime)
 }
 
+// Path returns the local filesystem path for path on the default disk of the
+// application in ctx, as [Disk.Path] does. It panics if ctx does not carry an
+// application scope.
+func Path(ctx context.Context, path string) (string, error) {
+	return from(ctx, "storage.Path").Path(ctx, path)
+}
+
 // from returns the default disk of the application that ctx carries.
 // function names the exported function that needed it, for the panic.
 func from(ctx context.Context, function string) *Disk {

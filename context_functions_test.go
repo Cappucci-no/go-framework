@@ -34,7 +34,7 @@ func TestEveryContextMethodOfAHandleHasAPackageFunction(t *testing.T) {
 				"Size": storage.Size, "LastModified": storage.LastModified, "MimeType": storage.MimeType, "Stat": storage.Stat,
 				"Files": storage.Files, "AllFiles": storage.AllFiles, "Directories": storage.Directories, "AllDirectories": storage.AllDirectories,
 				"MakeDirectory": storage.MakeDirectory, "DirectoryExists": storage.DirectoryExists, "DeleteDirectory": storage.DeleteDirectory,
-				"URL": storage.URL, "TemporaryURL": storage.TemporaryURL, "TemporaryUploadURL": storage.TemporaryUploadURL,
+				"URL": storage.URL, "TemporaryURL": storage.TemporaryURL, "TemporaryUploadURL": storage.TemporaryUploadURL, "Path": storage.Path,
 			},
 		},
 		{

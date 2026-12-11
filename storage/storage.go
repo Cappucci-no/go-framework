@@ -537,6 +537,31 @@ func (d *Disk) TemporaryUploadURL(ctx context.Context, path string, lifetime tim
 	return d.sign(ctx, writeStore(d.driver), path, lifetime, true)
 }
 
+// Path returns the local filesystem path for path on d, for passing to tools
+// that require a real file on disk, such as an image library or command-line
+// program. Pass "" for the disk's root directory.
+//
+// On a read-through disk, Path returns the primary disk's path, even for a
+// file that so far exists only on the fallback. Neither the file nor its
+// parent directories have to exist yet. Disks that aren't local, such as S3 or
+// Laravel Cloud buckets, return an error matching [errors.ErrUnsupported].
+func (d *Disk) Path(ctx context.Context, path string) (string, error) {
+	d = d.in(ctx)
+	cleaned, err := clean("path", path, true)
+	if err != nil {
+		return "", err
+	}
+
+	switch store := writeStore(d.driver).(type) {
+	case *local:
+		return filepath.Join(store.root, filepath.FromSlash(cleaned)), nil
+	case unavailable:
+		return "", store.err
+	default:
+		return "", fmt.Errorf("storage: the %s disk isn't a local disk, so it has no filesystem path: %w", d.label(), errors.ErrUnsupported)
+	}
+}
+
 // SignedRequest describes a presigned HTTP request that a client can send
 // directly to a storage disk without routing the file through the application.
 type SignedRequest struct {
