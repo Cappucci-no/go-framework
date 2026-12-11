@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
@@ -26,9 +27,12 @@ import (
 )
 
 const (
-	// rememberCookie holds a remembered user's ID, remember token, and
-	// password fingerprint.
+	// rememberCookie holds a remembered user's ID, remember token, password
+	// fingerprint, and expiry.
 	rememberCookie = "remember_web"
+	// defaultRememberLifetime is how long a remember cookie lasts when
+	// [Session.RememberFor] is not set: 400 days, the longest browsers allow.
+	defaultRememberLifetime = 400 * 24 * time.Hour
 	// fingerprintKey is the session key of the logged-in user's password
 	// fingerprint, next to [session.UserIDKey].
 	fingerprintKey = "_auth.web.fingerprint"
@@ -48,8 +52,9 @@ const (
 //
 // The session stores both the user's ID and a signed fingerprint of their
 // password hash, so changing a password invalidates all other sessions. When a
-// user logs in with remember enabled, Session also issues a 400-day encrypted
-// cookie that restores their session after it expires.
+// user logs in with remember enabled, Session also issues an encrypted cookie
+// that lasts 400 days by default (or [Session.RememberFor]) and restores their
+// session after it expires.
 //
 // Session loads the authenticated user before the handler runs so subsequent
 // reads with [User] or r.User cannot fail. Any database error during loading
@@ -59,6 +64,12 @@ type Session[U Authenticatable] struct {
 	// validation errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
 	Username string
+
+	// RememberFor is how long the remember cookie lasts when a user logs in
+	// with remember enabled. A non-positive duration defaults to 400 days, the
+	// longest lifetime browsers allow; positive durations shorter than one
+	// second round up to one second.
+	RememberFor time.Duration
 }
 
 // Handle loads the session user or remember cookie, attaches the auth guard to
@@ -72,7 +83,14 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	g := &guard[U]{accounts: accounts, username: username, session: r.Session()}
+	rememberFor := m.RememberFor
+	switch {
+	case rememberFor <= 0:
+		rememberFor = defaultRememberLifetime
+	case rememberFor < time.Second:
+		rememberFor = time.Second
+	}
+	g := &guard[U]{accounts: accounts, username: username, rememberFor: rememberFor, session: r.Session()}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
 		var parsed remembered
 		if json.Unmarshal([]byte(sent.Value), &parsed) == nil {
@@ -247,18 +265,21 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 	return user, nil
 }
 
-// remembered is the remember cookie's value.
+// remembered is the remember cookie's value. The browser decides how long it
+// keeps the cookie, so the payload carries its expiry.
 type remembered struct {
 	ID          string `json:"id"`
 	Token       string `json:"token"`
 	Fingerprint string `json:"fingerprint"`
+	Expires     int64  `json:"expires"`
 }
 
 // guard is one request's authentication for users of type U.
 type guard[U Authenticatable] struct {
 	// accounts is the zero value on a guard that auth.Via or WithUser made.
 	accounts[U]
-	username string
+	username    string
+	rememberFor time.Duration
 	// session is nil when a request guard authenticated the user on a
 	// route without a session.
 	session *session.Session
@@ -310,6 +331,11 @@ func (g *guard[U]) load(ctx context.Context) (*U, error) {
 	}
 
 	if g.sent == nil {
+		return nil, nil
+	}
+	if g.sent.Expires <= scope.Now(ctx).Unix() {
+		g.forgetRememberCookie()
+
 		return nil, nil
 	}
 	user, err := g.users.Find(ctx, g.sent.ID)
@@ -394,7 +420,7 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 				return err
 			}
 		}
-		g.queueRememberCookie(user, token)
+		g.queueRememberCookie(ctx, user, token)
 	}
 
 	g.startSession(user)
@@ -458,8 +484,8 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	// The new fingerprint keeps this session logged in and ends the others.
 	g.startSession(fresh)
 	g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
-	if token := g.rememberToken(fresh); token != "" {
-		g.queueRememberCookie(fresh, token)
+	if token := g.rememberToken(ctx, fresh); token != "" {
+		g.queueRememberCookie(ctx, fresh, token)
 	}
 	g.set(fresh)
 
@@ -490,7 +516,7 @@ func (g *guard[U]) startSession(user *U) {
 
 // rememberToken returns the remember token this request's cookie holds for
 // the user, or "".
-func (g *guard[U]) rememberToken(user *U) string {
+func (g *guard[U]) rememberToken(ctx context.Context, user *U) string {
 	g.mu.Lock()
 	token := g.token
 	g.mu.Unlock()
@@ -498,21 +524,29 @@ func (g *guard[U]) rememberToken(user *U) string {
 		return token
 	}
 
-	if g.sent != nil && g.sent.ID == (*user).AuthIdentifier() && g.sent.Token == (*user).AuthRememberToken() {
+	if g.sent != nil &&
+		g.sent.Expires > scope.Now(ctx).Unix() &&
+		g.sent.ID == (*user).AuthIdentifier() &&
+		g.sent.Token == (*user).AuthRememberToken() {
 		return g.sent.Token
 	}
 
 	return ""
 }
 
-func (g *guard[U]) queueRememberCookie(user *U, token string) {
-	value, _ := json.Marshal(remembered{ID: (*user).AuthIdentifier(), Token: token, Fingerprint: g.fingerprint(user)})
+func (g *guard[U]) queueRememberCookie(ctx context.Context, user *U, token string) {
+	value, _ := json.Marshal(remembered{
+		ID:          (*user).AuthIdentifier(),
+		Token:       token,
+		Fingerprint: g.fingerprint(user),
+		Expires:     scope.Now(ctx).Add(g.rememberFor).Unix(),
+	})
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	g.token = token
-	g.queued = cookie.Forever(rememberCookie, string(value))
+	g.queued = cookie.New(rememberCookie, string(value), g.rememberFor)
 }
 
 func (g *guard[U]) forgetRememberCookie() {

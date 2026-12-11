@@ -553,6 +553,63 @@ func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
 	client.Do(request).AssertSee("guest").AssertCookieExpired("remember_web")
 }
 
+func TestSessionCanRememberUsersForLessThan400Days(t *testing.T) {
+	app := options()
+	app.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
+		m.Web.Append(auth.Session[User]{RememberFor: 14 * 24 * time.Hour})
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	client.FreezeSecond()
+
+	loggedIn := client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).
+		AssertRedirect("/dashboard")
+	remember := loggedIn.Cookie("remember_web")
+	if remember == nil || remember.MaxAge != 14*24*60*60 {
+		t.Fatalf("remember_web cookie = %v, want MaxAge %d", remember, 14*24*60*60)
+	}
+
+	client.Travel(13 * 24 * time.Hour)
+	client.Get("/whoami").AssertSee("Taylor")
+
+	client.Travel(2 * 24 * time.Hour)
+	client.Get("/whoami").AssertSee("guest").AssertCookieExpired("remember_web")
+
+	// Updating a password while remembered keeps the configured lifetime.
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).
+		AssertRedirect("/dashboard")
+	changed := client.Post("/password", url.Values{"current_password": {"secret"}, "password": {"new-secret"}}).AssertOK()
+	refreshed := changed.Cookie("remember_web")
+	if refreshed == nil || refreshed.MaxAge != 14*24*60*60 {
+		t.Fatalf("refreshed remember_web cookie = %v, want MaxAge %d", refreshed, 14*24*60*60)
+	}
+
+	client.Travel(13 * 24 * time.Hour)
+	client.Get("/whoami").AssertSee("Taylor")
+
+	client.Travel(2 * 24 * time.Hour)
+	client.Get("/whoami").AssertSee("guest").AssertCookieExpired("remember_web")
+}
+
+func TestRememberCookieDefaultsTo400Days(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	client.FreezeSecond()
+
+	loggedIn := client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).
+		AssertRedirect("/dashboard")
+	remember := loggedIn.Cookie("remember_web")
+	if remember == nil || remember.MaxAge != 400*24*60*60 {
+		t.Fatalf("remember_web cookie = %v, want MaxAge %d", remember, 400*24*60*60)
+	}
+
+	client.Travel(399 * 24 * time.Hour)
+	client.Get("/whoami").AssertSee("Taylor")
+
+	client.Travel(2 * 24 * time.Hour)
+	client.Get("/whoami").AssertSee("guest").AssertCookieExpired("remember_web")
+}
+
 func rememberOnly(header string) string {
 	for part := range strings.SplitSeq(header, "; ") {
 		if strings.HasPrefix(part, "remember_web=") {
