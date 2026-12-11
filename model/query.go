@@ -39,6 +39,9 @@ type Builder[T any] struct {
 	// by, having, union, or row locks) that prevent folding aggregate subqueries
 	// into its SELECT list.
 	nonInline bool
+	// locked reports whether the query locks rows, so its reads and eager loads
+	// run on the write connection.
+	locked bool
 }
 
 // Query starts a new [Builder] for model type T:
@@ -73,13 +76,17 @@ func (b *Builder[T]) On(conn *db.DB) *Builder[T] {
 }
 
 // context returns the context the builder's queries run with: ctx, on the
-// connection from On when it has one.
+// connection from On when it has one, and on the writer when the query locks
+// rows so eager loads and aggregates read from the writer too.
 func (b *Builder[T]) context(ctx context.Context) context.Context {
-	if b.conn == nil {
-		return ctx
+	if b.conn != nil {
+		ctx = b.conn.Context(ctx)
+	}
+	if b.locked {
+		return db.Writer(ctx)
 	}
 
-	return b.conn.Context(ctx)
+	return ctx
 }
 
 func (b *Builder[T]) with(q *db.Query) *Builder[T] {
@@ -92,6 +99,13 @@ func (b *Builder[T]) with(q *db.Query) *Builder[T] {
 func (b *Builder[T]) withNonInline(q *db.Query) *Builder[T] {
 	c := b.with(q)
 	c.nonInline = true
+
+	return c
+}
+
+func (b *Builder[T]) withLock(q *db.Query) *Builder[T] {
+	c := b.withNonInline(q)
+	c.locked = true
 
 	return c
 }
@@ -467,25 +481,25 @@ func (b *Builder[T]) LimitPer(column string) *Builder[T] {
 // LockForUpdate acquires an exclusive row lock (FOR UPDATE) on selected rows
 // until the current transaction ends, as described by [db.Query.LockForUpdate].
 func (b *Builder[T]) LockForUpdate() *Builder[T] {
-	return b.withNonInline(b.query.LockForUpdate())
+	return b.withLock(b.query.LockForUpdate())
 }
 
 // SharedLock acquires a shared row lock on selected rows until the current
 // transaction ends, preventing concurrent updates.
 func (b *Builder[T]) SharedLock() *Builder[T] {
-	return b.withNonInline(b.query.SharedLock())
+	return b.withLock(b.query.SharedLock())
 }
 
 // SkipLocked skips rows already locked by another transaction (SKIP LOCKED),
 // allowing concurrent workers to claim distinct models.
 func (b *Builder[T]) SkipLocked() *Builder[T] {
-	return b.with(b.query.SkipLocked())
+	return b.withLock(b.query.SkipLocked())
 }
 
 // NoWait causes the query to fail immediately if another transaction already
 // holds a lock on a matching row (NOWAIT).
 func (b *Builder[T]) NoWait() *Builder[T] {
-	return b.with(b.query.NoWait())
+	return b.withLock(b.query.NoWait())
 }
 
 // When applies fn to the builder if condition is true, and returns b unchanged

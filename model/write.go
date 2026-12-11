@@ -513,7 +513,7 @@ func unshared(v reflect.Value, index []int) reflect.Value {
 	return v
 }
 
-// Refresh reloads m's row from the database in place and re-fetches any
+// Refresh reloads m's row from the write connection in place and re-fetches any
 // relationships that are currently loaded on m. If the row no longer exists,
 // Refresh returns [*db.NotFoundError] and leaves m unchanged.
 func Refresh[T any](ctx context.Context, m *T) error {
@@ -525,7 +525,7 @@ func Refresh[T any](ctx context.Context, m *T) error {
 			held = append(held, r.name)
 		}
 	}
-	fresh, err := Query[T]().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(ctx)
+	fresh, err := Query[T]().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(db.Writer(ctx))
 	if err == nil {
 		*m = fresh
 	}
@@ -533,13 +533,13 @@ func Refresh[T any](ctx context.Context, m *T) error {
 	return err
 }
 
-// Fresh fetches a fresh copy of m's row from the database without modifying m
-// or loading relationships. If the row no longer exists, Fresh returns
-// [*db.NotFoundError].
+// Fresh fetches a fresh copy of m's row from the write connection without
+// modifying m or loading relationships. If the row no longer exists, Fresh
+// returns [*db.NotFoundError].
 func Fresh[T any](ctx context.Context, m *T) (T, error) {
 	s := writeSchema[T]("Fresh")
 
-	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
+	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(db.Writer(ctx))
 }
 
 // Destroy loads and deletes the models whose primary keys are in keys inside a
