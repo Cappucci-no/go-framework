@@ -205,6 +205,7 @@ func configure(cfg *config.Config, env *config.Env) {
 		ctx context.Context,
 		req config.PasswordRequest,
 	) (string, error) {
+		// Retrieve the password from AWS RDS IAM auth, a secrets manager, etc...
 		return fetchPassword(ctx, req.Host, req.Port, req.Username)
 	}
 }
@@ -212,65 +213,10 @@ func configure(cfg *config.Config, env *config.Env) {
 
 The callback only runs when a connection opens, so a connection that has logged in keeps working after its password expires. It receives the caller's context, so cancellation and deadlines stop a stalled provider, and any error it returns fails the query with `db.ErrPassword` wrapping your error. Each writer and read replica host receives its own `config.PasswordRequest`, so a token signed for one host is never reused for another. Schema dumps and loads pass the callback's password to `pg_dump`, `psql`, `mysqldump`, and `mysql` as well. SQLite connections don't log in with a password and reject a `Password` callback.
 
-For RDS and Aurora, the AWS SDK's `auth.BuildAuthToken` signs IAM authentication tokens without a network call. Leave the password out of `DATABASE_URL` and require TLS, which IAM authentication needs:
+For RDS and Aurora IAM authentication, sign tokens inside the callback (for example with the AWS SDK's `auth.BuildAuthToken`), leave the password out of `DATABASE_URL`, and require TLS:
 
 ```ini
 DATABASE_URL=postgres://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem
-```
-
-Then attach a `Password` callback in `bootstrap/app.go` that signs a fresh token for each new connection:
-
-```go
-// bootstrap/app.go
-package bootstrap
-
-import (
-	"context"
-	"net"
-	"strconv"
-	"sync"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/feature/rds/auth"
-	"go.laravel.com/config"
-)
-
-func configure(cfg *config.Config, env *config.Env) {
-	var (
-		mu     sync.Mutex
-		awsCfg aws.Config
-		loaded bool
-	)
-
-	cfg.Database.Password = func(
-		ctx context.Context,
-		req config.PasswordRequest,
-	) (string, error) {
-		mu.Lock()
-		if !loaded {
-			loadedCfg, err := awsconfig.LoadDefaultConfig(ctx)
-			if err != nil {
-				mu.Unlock()
-				return "", err
-			}
-			awsCfg = loadedCfg
-			loaded = true
-		}
-		current := awsCfg
-		mu.Unlock()
-
-		endpoint := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
-
-		return auth.BuildAuthToken(
-			ctx,
-			endpoint,
-			current.Region,
-			req.Username,
-			current.Credentials,
-		)
-	}
-}
 ```
 
 For MySQL or Aurora MySQL IAM authentication, include `allowCleartextPasswords=true` alongside mandatory TLS (such as `tls=true` or a registered TLS config carrying the RDS CA bundle):
