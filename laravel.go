@@ -393,6 +393,7 @@ type App struct {
 	db           *db.DB
 	connections  map[string]*db.DB
 	events       *event.Dispatcher
+	listeners    []listedListener
 	redis        *redis.Connections
 	cache        *cache.Cache
 	namedCache   func(name string) (*cache.Cache, error)
@@ -625,6 +626,7 @@ func New(options Options) (*App, error) {
 		db:           conn,
 		connections:  connections,
 		events:       events,
+		listeners:    listListeners(listeners),
 		redis:        redisConnections,
 		cache:        appCache,
 		namedCache:   namedCache,

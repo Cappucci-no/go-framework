@@ -32,6 +32,7 @@ func (a *App) commands(program string) []Command {
 		&serveCommand{app: a},
 		&reverbStartCommand{app: a},
 		&routeListCommand{app: a},
+		&eventListCommand{app: a},
 		&keyGenerateCommand{app: a},
 		&cacheClearCommand{app: a},
 		&cachePruneCommand{app: a},
@@ -296,13 +297,15 @@ func handlerLabel(handler string, handlers []string) string {
 	// A generic type's arguments, such as [app/models.User], name their
 	// own packages, so they show by their last elements.
 	last := func(name string, elements int) string {
-		name, args, _ := strings.Cut(name, "[")
+		bare := strings.TrimLeft(name, "*")
+		stars := name[:len(name)-len(bare)]
+		name, args, _ := strings.Cut(bare, "[")
 		parts := strings.Split(name, "/")
 		if args != "" {
 			args = "[" + typePackages.ReplaceAllString(args, "")
 		}
 
-		return strings.Join(parts[max(len(parts)-elements, 0):], "/") + args
+		return stars + strings.Join(parts[max(len(parts)-elements, 0):], "/") + args
 	}
 	base, _, _ := strings.Cut(handler, "[")
 	for elements := 1; elements <= strings.Count(base, "/")+1; elements++ {
@@ -313,6 +316,102 @@ func handlerLabel(handler string, handlers []string) string {
 	}
 
 	return handler
+}
+
+type eventListCommand struct {
+	app *App
+
+	event  string
+	asJSON bool
+}
+
+func (*eventListCommand) Name() string { return "event:list" }
+func (*eventListCommand) Description() string {
+	return "List the application's events and their listeners"
+}
+
+func (e *eventListCommand) Flags(flags *flag.FlagSet) {
+	flags.StringVar(&e.event, "event", "", "Only include events whose name contains this `text`")
+	flags.BoolVar(&e.asJSON, "json", false, "Print the listeners as JSON")
+}
+
+// Run lists the application's events and their listeners. -vv shows the full
+// paths of event types and listeners.
+func (e *eventListCommand) Run(_ context.Context, c *console.Console) error {
+	type row struct {
+		Event      string `json:"event"`
+		Listener   string `json:"listener"`
+		AtDispatch bool   `json:"at_dispatch"`
+		Queued     bool   `json:"queued"`
+	}
+
+	rows := []row{}
+	for _, l := range e.app.listeners {
+		if strings.Contains(l.event, e.event) {
+			rows = append(rows, row{
+				Event:      l.event,
+				Listener:   l.listener,
+				AtDispatch: l.atDispatch,
+				Queued:     l.queued,
+			})
+		}
+	}
+
+	if e.asJSON {
+		encoded, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+
+		c.Line(string(encoded))
+
+		return nil
+	}
+
+	if len(rows) == 0 {
+		c.Info("No listeners found.")
+
+		return nil
+	}
+
+	events := make([]string, len(rows))
+	listeners := make([]string, len(rows))
+	for i, row := range rows {
+		events[i] = row.Event
+		listeners[i] = row.Listener
+	}
+	short := c.Verbosity < console.VeryVerbose
+
+	var cells [][]string
+	var previous string
+	for _, row := range rows {
+		event := ""
+		if row.Event != previous {
+			event = row.Event
+			if short {
+				event = handlerLabel(row.Event, events)
+			}
+			previous = row.Event
+		}
+
+		listener := row.Listener
+		if short {
+			listener = handlerLabel(row.Listener, listeners)
+		}
+		switch {
+		case row.AtDispatch && row.Queued:
+			listener += " (at dispatch, queued)"
+		case row.AtDispatch:
+			listener += " (at dispatch)"
+		case row.Queued:
+			listener += " (queued)"
+		}
+
+		cells = append(cells, []string{event, listener})
+	}
+	table(c, []string{"Event", "Listener"}, cells)
+
+	return nil
 }
 
 type keyGenerateCommand struct {

@@ -6,6 +6,7 @@
     - [Registering listeners](#registering-listeners)
     - [Listening for several events](#listening-for-several-events)
     - [Listeners from packages](#listeners-from-packages)
+    - [Listing listeners](#listing-listeners)
 - [Dispatching events](#dispatching-events)
     - [Failures](#failures)
     - [Dispatching in the background](#dispatching-in-the-background)
@@ -131,6 +132,23 @@ func (q *Quotes) Register(app *laravel.Registrar) error {
 ```
 
 A package's listeners run before the application's own listeners of the same event.
+
+<a name="listing-listeners"></a>
+### Listing listeners
+
+The `event:list` [console command](console.md) lists every registered listener under its event, in the order the listeners run. It marks listeners that run [at dispatch](#running-listeners-in-the-transaction) and [queued listeners](#queued-listeners):
+
+```shell
+laravel event:list
+```
+
+Names are shortened to their package and symbol names. Pass `-vv` to show full paths, `--event` to show only events whose name contains some text, or `--json` to print the listeners as JSON:
+
+```shell
+laravel event:list --event=OrderPlaced
+```
+
+A listener that appears twice runs twice, which `event:list` makes easy to spot.
 
 <a name="dispatching-events"></a>
 ## Dispatching events

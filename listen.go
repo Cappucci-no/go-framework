@@ -1,12 +1,18 @@
 package laravel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"go.laravel.com/event"
+	"go.laravel.com/internal/symbol"
 	"go.laravel.com/queue"
 )
 
@@ -19,14 +25,25 @@ import (
 //	}
 type Listener interface {
 	listener() event.Listener
+	listed() listedListener
+}
+
+// listedListener is a registered listener's metadata, as event:list shows it.
+type listedListener struct {
+	event      string
+	listener   string
+	atDispatch bool
+	queued     bool
 }
 
 // dispatched is a listener that the dispatch runs.
-type dispatched event.Listener
-
-func (l dispatched) listener() event.Listener {
-	return event.Listener(l)
+type dispatched struct {
+	bound event.Listener
+	entry listedListener
 }
+
+func (l dispatched) listener() event.Listener { return l.bound }
+func (l dispatched) listed() listedListener   { return l.entry }
 
 // Listen creates a [Listener] that calls handle for each dispatched event of
 // type E:
@@ -40,7 +57,16 @@ func (l dispatched) listener() event.Listener {
 // handle waits until the transaction commits, as [event.Dispatcher.Dispatch]
 // describes.
 func Listen[E any](handle func(ctx context.Context, event E) error) Listener {
-	return dispatched(event.Listen(handle))
+	t := reflect.TypeFor[E]()
+
+	return dispatched{
+		bound: event.Listen(handle),
+		entry: listedListener{
+			event:      fullTypeName(t),
+			listener:   listenerFuncName(handle),
+			atDispatch: eventRunsAtDispatch(t),
+		},
+	}
 }
 
 // ListenAtDispatch creates a [Listener] that runs immediately during dispatch
@@ -53,7 +79,16 @@ func Listen[E any](handle func(ctx context.Context, event E) error) Listener {
 //		return model.Create(ctx, &models.Reservation{OrderID: e.OrderID})
 //	}
 func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Listener {
-	return dispatched(event.ListenAtDispatch(handle))
+	t := reflect.TypeFor[E]()
+
+	return dispatched{
+		bound: event.ListenAtDispatch(handle),
+		entry: listedListener{
+			event:      fullTypeName(t),
+			listener:   listenerFuncName(handle),
+			atDispatch: true,
+		},
+	}
 }
 
 // ListenQueued creates a [QueuedListener] that turns each dispatched event of
@@ -131,6 +166,17 @@ func (l QueuedListener[E, J]) listener() event.Listener {
 	})
 }
 
+func (l QueuedListener[E, J]) listed() listedListener {
+	eventType := reflect.TypeFor[E]()
+
+	return listedListener{
+		event:      fullTypeName(eventType),
+		listener:   fullTypeName(reflect.TypeFor[J]()),
+		atDispatch: eventRunsAtDispatch(eventType),
+		queued:     true,
+	}
+}
+
 func (l QueuedListener[E, J]) queued() (job any, connection string) {
 	return *new(J), l.connection
 }
@@ -149,6 +195,61 @@ func bind(listeners []Listener) []event.Listener {
 	}
 
 	return bound
+}
+
+// listListeners returns each registered listener, grouped by event in order
+// of the events' full names, preserving registration order within each event.
+func listListeners(listeners []Listener) []listedListener {
+	listed := make([]listedListener, len(listeners))
+	for i, l := range listeners {
+		listed[i] = l.listed()
+	}
+	slices.SortStableFunc(listed, func(a, b listedListener) int {
+		return cmp.Compare(a.event, b.event)
+	})
+
+	return listed
+}
+
+func fullTypeName(t reflect.Type) string {
+	if t == nil {
+		return ""
+	}
+	if t == reflect.TypeFor[any]() {
+		return "any"
+	}
+	if t.Kind() == reflect.Pointer {
+		return "*" + fullTypeName(t.Elem())
+	}
+	if t.PkgPath() == "" {
+		return t.String()
+	}
+
+	return t.PkgPath() + "." + t.Name()
+}
+
+func listenerFuncName(f any) string {
+	fn := runtime.FuncForPC(reflect.ValueOf(f).Pointer())
+	if fn == nil {
+		return ""
+	}
+
+	return strings.TrimSuffix(symbol.Unescape(fn.Name()), "-fm")
+}
+
+func eventRunsAtDispatch(t reflect.Type) bool {
+	if t == nil || t.Kind() == reflect.Interface {
+		return false
+	}
+	var value any
+	if t.Kind() == reflect.Pointer {
+		value = reflect.New(t.Elem()).Interface()
+	} else {
+		value = reflect.Zero(t).Interface()
+	}
+	e, ok := value.(interface{ AtDispatch() bool })
+
+	return ok && e.AtDispatch()
 }
 
 // queuedJobs returns a value of each queued listener's job type.
