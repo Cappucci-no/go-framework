@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"golang.org/x/net/html"
 
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
@@ -1027,12 +1028,89 @@ func (res *Response) AssertDontSeeHTML(markup string) *Response {
 	return res
 }
 
+// AssertSeeText fails the test unless the response body's text contains text,
+// and returns res for chaining.
+//
+// The body is compared without its tags and comments, with its HTML character
+// references decoded and each run of whitespace collapsed to one space. For
+// example, AssertSeeText("Taylor Otwell") matches
+// "<h1>Taylor <em>Otwell</em></h1>". Nothing takes a tag's place, so
+// "<p>One</p><p>Two</p>" reads "OneTwo". The contents of every element count,
+// including script and style. Text that is empty or only whitespace always
+// passes.
+func (res *Response) AssertSeeText(text string) *Response {
+	res.t.Helper()
+
+	if !strings.Contains(visibleText(res.Body), collapseWhitespace(text)) {
+		res.fail("body doesn't contain the text %q", text)
+	}
+
+	return res
+}
+
+// AssertDontSeeText fails the test if the response body's text contains text,
+// and returns res for chaining.
+//
+// Text matches as it does with [Response.AssertSeeText], and text that is empty
+// or only whitespace always passes. Because tags are removed before comparison,
+// this doesn't show that a value was escaped; use [Response.AssertDontSeeHTML]
+// to assert that markup is absent.
+func (res *Response) AssertDontSeeText(text string) *Response {
+	res.t.Helper()
+
+	wanted := collapseWhitespace(text)
+	if wanted != "" && strings.Contains(visibleText(res.Body), wanted) {
+		res.fail("body contains the text %q", text)
+	}
+
+	return res
+}
+
+// AssertSeeTextInOrder fails the test unless the response body's text contains
+// every string in texts in order, and returns res for chaining.
+//
+// Each string matches as it does with [Response.AssertSeeText], and is looked
+// for after the end of the one before it.
+func (res *Response) AssertSeeTextInOrder(texts ...string) *Response {
+	res.t.Helper()
+
+	rest := visibleText(res.Body)
+	for _, text := range texts {
+		wanted := collapseWhitespace(text)
+		at := strings.Index(rest, wanted)
+		if at < 0 {
+			res.fail("body doesn't contain the texts %q in order: %q isn't after those before it", texts, text)
+			return res
+		}
+		rest = rest[at+len(wanted):]
+	}
+
+	return res
+}
+
 // escaper escapes text as html/template does in a page's text and quoted
 // attributes.
 var escaper = strings.NewReplacer(`"`, "&#34;", "&", "&amp;", "'", "&#39;", "+", "&#43;", "<", "&lt;", ">", "&gt;")
 
 func (res *Response) contains(text string) bool {
 	return strings.Contains(res.Body, text) || strings.Contains(res.Body, escaper.Replace(text))
+}
+
+func visibleText(markup string) string {
+	var text strings.Builder
+	z := html.NewTokenizer(strings.NewReader(markup))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return collapseWhitespace(text.String())
+		case html.TextToken:
+			text.WriteString(z.Token().Data)
+		}
+	}
+}
+
+func collapseWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // AssertCookie fails the test unless the response (or a followed redirect)
