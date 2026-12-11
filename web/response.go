@@ -202,6 +202,61 @@ func (res *Response) WithHeader(key, value string) *Response {
 	return res
 }
 
+var replacedBodyHeaders = [...]string{
+	"Content-Length",
+	"Content-Encoding",
+	"Content-Range",
+	"Transfer-Encoding",
+	"Content-Type",
+	"ETag",
+}
+
+// WithBody replaces res's body with body's while keeping res's status,
+// non-body headers (such as Retry-After and Set-Cookie), cookies, and error
+// cause. Headers that describe the body itself (Content-Type, Content-Length,
+// Content-Encoding, Content-Range, Transfer-Encoding, and ETag) come from body
+// instead.
+//
+// If res already carries an error, WithBody returns res unchanged. If body
+// carries an error (such as a [JSON] marshaling failure), WithBody returns
+// body without modifying res.
+func (res *Response) WithBody(body *Response) *Response {
+	if res.err != nil {
+		return res
+	}
+	if body != nil && body.err != nil {
+		return body
+	}
+
+	if res.Header == nil {
+		res.Header = http.Header{}
+	}
+	for _, key := range replacedBodyHeaders {
+		res.Header.Del(key)
+	}
+
+	if body == nil {
+		res.Body = nil
+		res.stream = nil
+		res.view = nil
+
+		return res
+	}
+
+	for key, values := range body.Header {
+		res.Header[key] = slices.Clone(values)
+	}
+	res.Body = body.Body
+	res.stream = body.stream
+	res.view = body.view
+	res.pending = append(res.pending, body.pending...)
+	if res.origin[0] == 0 {
+		res.origin = body.origin
+	}
+
+	return res
+}
+
 // WithCookie attaches cookie to res, replacing any previously attached cookie
 // with the same name, path, and domain. Construct cookies with package cookie:
 //

@@ -19,6 +19,7 @@
     - [Ignoring errors](#ignoring-errors)
     - [Rendering errors](#rendering-errors)
     - [Adjusting every error response](#adjusting-every-error-response)
+    - [Formatting JSON error responses](#formatting-json-error-responses)
     - [Keeping input out of old input](#keeping-input-out-of-old-input)
     - [Errors from packages](#errors-from-packages)
     - [Inspecting errors](#inspecting-errors)
@@ -494,6 +495,33 @@ func finishError(r *web.Request, res *web.Response, err error) *web.Response {
 	return res.WithHeader("Cache-Control", "no-store")
 }
 ```
+
+<a name="formatting-json-error-responses"></a>
+### Formatting JSON error responses
+
+If your API requires every error to follow a shared schema (such as RFC 7807 Problem Details), use `Respond` with `web.PublicMessage` and `res.WithBody`. Calling `PublicMessage` gives you the client-safe message without developer context or internal failure details outside debug mode, and `WithBody` replaces the body while keeping the status code and headers such as `Retry-After`:
+
+```go
+func finishError(r *web.Request, res *web.Response, err error) *web.Response {
+	if !r.ExpectsJSON() {
+		return res
+	}
+
+	body := map[string]any{
+		"type":   "about:blank",
+		"title":  http.StatusText(res.Status),
+		"status": res.Status,
+		"detail": web.PublicMessage(r, err),
+	}
+	if invalid, ok := errors.AsType[*web.InputError](err); ok {
+		body["errors"] = invalid.Fields
+	}
+
+	return res.WithBody(web.JSON(body)).WithHeader("Content-Type", "application/problem+json")
+}
+```
+
+To inspect or reformat rendered errors only on specific routes, call `res.Cause()` inside a route middleware. It returns the error that produced Laravel's built-in error response, and `nil` for normal responses. Unmatched `404` and `405` requests skip route middleware, so prefer `Errors.Respond` when you want one format across your entire API.
 
 <a name="keeping-input-out-of-old-input"></a>
 ### Keeping input out of old input
