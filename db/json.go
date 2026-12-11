@@ -180,7 +180,9 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 				return d.jsonText(path), same, nil
 			}
 		}
-		return d.jsonb(path), func(value any) any {
+		// -> reads a JSON null as the jsonb value null, which compares like
+		// any other value, so nullif reads it as NULL, as ->> does.
+		return "nullif(" + d.Quote(path.column) + "::jsonb" + arrows(path.steps, false) + ", 'null'::jsonb)", func(value any) any {
 			encoded, _ := json.Marshal(value)
 			return string(encoded)
 		}, nil

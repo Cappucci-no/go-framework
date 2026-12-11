@@ -442,8 +442,8 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		})
 		settings := db.Table("dbtest_json_nulls").On(conn)
 		err := settings.Insert(ctx,
-			db.Values{"name": "null", "options": `{"theme": null}`},
-			db.Values{"name": "text", "options": `{"theme": "null"}`},
+			db.Values{"name": "null", "options": `{"theme": null, "size": null, "enabled": null}`},
+			db.Values{"name": "text", "options": `{"theme": "null", "size": 2, "enabled": false}`},
 			db.Values{"name": "missing", "options": `{}`},
 		)
 		if err != nil {
@@ -466,6 +466,21 @@ func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"null", "missing"}, names(settings.Where("options->theme", "=", nil))); diff != "" {
 			t.Errorf("Where = nil differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNe("options->size", 3))); diff != "" {
+			t.Errorf("WhereNe number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereLt("options->size", 3))); diff != "" {
+			t.Errorf("WhereLt number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNotIn("options->size", []int{3}))); diff != "" {
+			t.Errorf("WhereNotIn number differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereNe("options->enabled", true))); diff != "" {
+			t.Errorf("WhereNe bool differs (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"text"}, names(settings.WhereLt("options->enabled", true))); diff != "" {
+			t.Errorf("WhereLt bool differs (-want +got):\n%s", diff)
 		}
 
 		themes, err := settings.OrderBy("id").Pluck[*string](ctx, "options->theme")
