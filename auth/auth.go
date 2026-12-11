@@ -46,6 +46,7 @@ type current interface {
 	userID() string
 	attempt(ctx context.Context, login, password string, remember bool) error
 	logout(ctx context.Context) error
+	logoutCurrentDevice() error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(password string) bool
 	emailVerified() (verified, loggedIn bool)

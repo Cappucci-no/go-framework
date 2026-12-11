@@ -166,10 +166,21 @@ func Login[U Authenticatable](r *web.Request, user *U, remember bool) error {
 // Logout signs the current user out, rotates their remember token to
 // invalidate remember cookies on all devices, clears the remember cookie on
 // the response, and invalidates the session (regenerating its ID and CSRF
-// token). It returns an error on routes without [Session], and panics if r has
-// no authentication guard.
+// token). To keep the user logged in on their other devices, use
+// [LogoutCurrentDevice]. It returns an error on routes without [Session], and
+// panics if r has no authentication guard.
 func Logout(r *web.Request) error {
 	return currentOf(r.Context()).logout(r.Context())
+}
+
+// LogoutCurrentDevice signs the current user out of the current device only.
+// Like [Logout], it clears the remember cookie on the response and invalidates
+// the session (regenerating its ID and CSRF token), but it keeps the user's
+// remember token so their remember cookies on other devices keep working. It
+// returns an error on routes without [Session], and panics if r has no
+// authentication guard.
+func LogoutCurrentDevice(r *web.Request) error {
+	return currentOf(r.Context()).logoutCurrentDevice()
 }
 
 // CheckPassword reports whether password matches the authenticated user's
@@ -441,14 +452,27 @@ func (g *guard[U]) logout(ctx context.Context) error {
 			return err
 		}
 	}
+	g.clearSession()
+
+	return nil
+}
+
+func (g *guard[U]) logoutCurrentDevice() error {
+	if err := g.requireSession("LogoutCurrentDevice"); err != nil {
+		return err
+	}
+	g.clearSession()
+
+	return nil
+}
+
+func (g *guard[U]) clearSession() {
 	g.forgetRememberCookie()
 	g.session.Invalidate()
 
 	g.mu.Lock()
 	g.user, g.token = nil, ""
 	g.mu.Unlock()
-
-	return nil
 }
 
 func (g *guard[U]) checkPassword(password string) bool {

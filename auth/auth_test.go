@@ -201,6 +201,13 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 
 			return web.Redirect("/")
 		})
+		route.Post("/logout-current-device", func(r *web.Request) *web.Response {
+			if err := auth.LogoutCurrentDevice(r); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Redirect("/")
+		})
 		route.Middleware(auth.RedirectIfAuthenticated{}).Get("/guests", func(*web.Request) *web.Response { return web.Text("Hello, guest") })
 		route.Get("/whoami", func(r *web.Request) *web.Response {
 			user := r.User[User]()
@@ -418,6 +425,13 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 
 			return web.Text("verified " + user.Name)
 		}).Name("api.verification.verify")
+		route.Post("/logout-current-device", func(r *web.Request) *web.Response {
+			if err := auth.LogoutCurrentDevice(r); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text("logged out")
+		})
 	})
 }
 
@@ -551,6 +565,33 @@ func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/whoami", nil)
 	request.Header.Set("Cookie", rememberOnly(stolen))
 	client.Do(request).AssertSee("guest").AssertCookieExpired("remember_web")
+}
+
+func TestLoggingOutCurrentDeviceKeepsOtherRememberCookies(t *testing.T) {
+	client, _ := newClient(t)
+	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	sessionCookie := laraveltest.Config().Session.Cookie
+
+	laptop, phone := client, client.NewBrowser()
+	for _, device := range []*laraveltest.Client{laptop, phone} {
+		device.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).
+			AssertRedirect("/dashboard")
+	}
+	before, err := model.Find[User](client.Context(), user.ID)
+	if err != nil || before.RememberToken == nil || *before.RememberToken == "" {
+		t.Fatalf("remember token before logout = %v (err %v), want non-empty token", before.RememberToken, err)
+	}
+
+	phone.Post("/logout-current-device", nil).AssertRedirect("/").AssertCookieExpired("remember_web")
+
+	after, err := model.Find[User](client.Context(), user.ID)
+	if err != nil || after.RememberToken == nil || *after.RememberToken != *before.RememberToken {
+		t.Fatalf("remember token after logout = %v (err %v), want %q", after.RememberToken, err, *before.RememberToken)
+	}
+
+	phone.Get("/whoami").AssertSee("guest")
+	laptop.SetCookie(sessionCookie, "")
+	laptop.Get("/whoami").AssertSee("Taylor")
 }
 
 func TestSessionCanRememberUsersForLessThan400Days(t *testing.T) {
@@ -719,6 +760,9 @@ func TestRequestGuardsAuthenticateAPIRequests(t *testing.T) {
 	client.ActingAs((*User)(nil)).GetJSON("/api/me").AssertUnauthorized()
 	client.WithHeader("Authorization", "Bearer token-1").GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Taylor")
 	client.ActingAs(&User{ID: 9, Name: "Abigail"}).GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Abigail")
+	client.WithToken("token-1").PostJSON("/api/logout-current-device", nil).
+		AssertStatus(http.StatusInternalServerError).
+		AssertSee("auth: LogoutCurrentDevice needs a session")
 }
 
 func TestValidateWorksWithoutASession(t *testing.T) {

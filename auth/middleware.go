@@ -84,9 +84,9 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 //
 // Once authenticated, [User], r.User, [Can], and [Authorize] read the guard's
 // user. Routes using Via do not require a session, so [Attempt], [Login],
-// [Logout], and [UpdatePassword] return an error on stateless routes. Password
-// resets and [VerifyEmail] still work using the application's configured
-// [Users] provider.
+// [Logout], [LogoutCurrentDevice], and [UpdatePassword] return an error on
+// stateless routes. Password resets and [VerifyEmail] still work using the
+// application's configured [Users] provider.
 func Via[U Authenticatable](user func(r *web.Request) (*U, error)) web.Middleware {
 	return via[U]{user}
 }
