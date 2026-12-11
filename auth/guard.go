@@ -108,13 +108,32 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	g.acting = acting
 	g.set(user)
 
-	res := next(r.WithContext(authguard.With(r.Context(), g)))
+	ctx := authguard.With(r.Context(), g)
+	ctx = context.WithValue(ctx, sessionKey{}, g)
+	res := next(r.WithContext(ctx))
 
 	if c := g.queuedCookie(); c != nil {
 		res.WithCookie(c)
 	}
 
 	return res
+}
+
+type sessionKey struct{}
+
+func sessionGuard[U Authenticatable](ctx context.Context) (*guard[U], error) {
+	raw := ctx.Value(sessionKey{})
+	if raw == nil {
+		return nil, fmt.Errorf("auth: Via[%s].OrSession() needs a session guard: move the route to the web group, add auth.Session[%[1]s]{} after StartSession, or remove .OrSession() on stateless routes", typeName[U]())
+	}
+	g, ok := raw.(*guard[U])
+	if !ok {
+		other := raw.(current).userType()
+
+		return nil, fmt.Errorf("auth: Via[%s].OrSession() needs auth.Session[%[1]s]{}, but this route's session guard logs in %s", typeName[U](), other)
+	}
+
+	return g, nil
 }
 
 // Attempt verifies login (such as an email address) and password, logs the
@@ -594,7 +613,7 @@ func (g *guard[U]) requireSession(operation string) error {
 		return nil
 	}
 
-	return fmt.Errorf("auth: %s needs a session, but this request's user came from a request guard or auth.WithUser: use it on routes that run auth.Session", operation)
+	return fmt.Errorf("auth: %s needs a session, but this request uses a request guard or auth.WithUser instead of auth.Session", operation)
 }
 
 // fingerprint signs the user's password hash, so a session or remember

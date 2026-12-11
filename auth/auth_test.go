@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -1356,4 +1357,383 @@ func TestPasswordResetUsesEmailWhenSessionLoginsUseUsername(t *testing.T) {
 				AssertOK().AssertSee("signed in")
 		})
 	}
+}
+
+type memberUser struct {
+	ID int64
+}
+
+func (m memberUser) AuthIdentifier() string    { return fmt.Sprint(m.ID) }
+func (m memberUser) AuthPassword() string      { return "" }
+func (m memberUser) AuthRememberToken() string { return "" }
+
+func bearerTokenGuard(r *web.Request) (*User, error) {
+	token := r.BearerToken()
+	if token == "" {
+		return nil, nil
+	}
+	user, err := model.Query[User]().Where("api_token", "=", token).First(r.Context())
+
+	return auth.Found(&user, err)
+}
+
+func maybeUserHandler(r *web.Request) *web.Response {
+	if user := r.User[User](); user != nil {
+		return web.Text("user:" + user.Email)
+	}
+
+	return web.Text("guest")
+}
+
+func requiredUserHandler(r *web.Request) *web.Response {
+	if err := auth.Authenticated(r); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.Text("Hello, " + r.User[User]().Email)
+}
+
+func TestRequestGuardOrSessionAcceptsTokensOrSessionsAndRejectsGuests(t *testing.T) {
+	hybrid := auth.Via(bearerTokenGuard).OrSession()
+	app := options()
+	store := session.NewMemoryStore(app.Config.Session.Lifetime)
+	app.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+		m.Replace(middleware.StartSession{Store: store})
+		m.Web.Append(auth.Session[User]{})
+	}
+	baseWeb := routes()
+	app.Routes = laravel.Routes{
+		Web: func(route *routing.Router, cfg *config.Config) {
+			baseWeb(route, cfg)
+			route.Middleware(hybrid).Get("/hybrid", requiredUserHandler)
+		},
+		API: func(route *routing.Router, _ *config.Config) {
+			route.Middleware(
+				middleware.EncryptCookies{},
+				middleware.StartSession{Store: store},
+				auth.Session[User]{},
+				hybrid,
+			).Get("/hybrid-stateful", requiredUserHandler)
+			route.Middleware(hybrid).Get("/hybrid-stateless", requiredUserHandler)
+		},
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	abigail := createUser(t, client, "Abigail", "abigail@laravel.com", "secret")
+	giveToken(t, client, taylor, "taylor-token")
+	giveToken(t, client, abigail, "abigail-token")
+
+	// Guest is rejected (redirect on web, 401 on JSON / stateful API).
+	client.Get("/hybrid").AssertRedirect("/login")
+	client.GetJSON("/hybrid").AssertUnauthorized()
+	client.GetJSON("/api/hybrid-stateful").AssertUnauthorized()
+
+	// OrSession on a route without auth.Session fails loudly.
+	client.GetJSON("/api/hybrid-stateless").AssertStatus(http.StatusInternalServerError)
+
+	// Bearer token authenticates without a session.
+	client.WithToken("taylor-token").Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	client.WithToken("taylor-token").GetJSON("/api/hybrid-stateful").AssertOK().AssertSee("Hello, taylor@laravel.com")
+
+	// Browser session authenticates when no bearer token is sent.
+	sessionClient := client.NewBrowser()
+	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
+	sessionClient.Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	sessionClient.GetJSON("/api/hybrid-stateful").AssertOK().AssertSee("Hello, taylor@laravel.com")
+
+	// Remember-me cookie authenticates via session fallback too.
+	remembered := client.NewBrowser()
+	remembered.Post("/login", url.Values{
+		"email":    {"taylor@laravel.com"},
+		"password": {"secret"},
+		"remember": {"1"},
+	}).AssertRedirect("/dashboard")
+	remembered.SetCookie(laraveltest.Config().Session.Cookie, "")
+	remembered.Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
+
+	// Bearer token takes precedence over the session when both are present.
+	sessionClient.WithToken("abigail-token").Get("/hybrid").AssertOK().AssertSee("Hello, abigail@laravel.com")
+
+	// An unknown bearer token falls back to the active browser session.
+	sessionClient.WithToken("unknown-token").Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
+
+	// ActingAs bypasses both guards cleanly.
+	client.ActingAs(&taylor).Get("/hybrid").AssertOK().AssertSee("Hello, taylor@laravel.com")
+}
+
+func TestRequestGuardOrSessionFailsWhenSessionGuardLogsInDifferentUserType(t *testing.T) {
+	memberGuard := func(r *web.Request) (*memberUser, error) {
+		if r.Header.Get("X-Member-ID") == "7" {
+			return &memberUser{ID: 7}, nil
+		}
+
+		return nil, nil
+	}
+	app := options()
+	baseWeb := routes()
+	app.Routes = laravel.Routes{
+		Web: func(route *routing.Router, cfg *config.Config) {
+			baseWeb(route, cfg)
+			route.Middleware(auth.Via(memberGuard).OrSession()).Get("/member-only", func(*web.Request) *web.Response {
+				return web.Text("secret")
+			})
+		},
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+
+	sessionClient := client.NewBrowser()
+	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
+	sessionClient.Get("/member-only").AssertStatus(http.StatusInternalServerError)
+}
+
+func TestRequestGuardChainsFallbacksWithOrAndNestedGuards(t *testing.T) {
+	var headerCalls atomic.Int64
+	headerGuard := func(r *web.Request) (*User, error) {
+		headerCalls.Add(1)
+		email := r.Header.Get("X-Api-Email")
+		if email == "" {
+			return nil, nil
+		}
+		user, err := model.Query[User]().Where("email", "=", email).First(r.Context())
+
+		return auth.Found(&user, err)
+	}
+	failingGuard := func(r *web.Request) (*User, error) {
+		if r.Header.Get("X-Fail-Guard") != "" {
+			return nil, &web.Error{Status: http.StatusServiceUnavailable, Message: "Token store unavailable."}
+		}
+
+		return nil, nil
+	}
+
+	// Branching off one base RequestGuard must not alias or mutate sibling chains.
+	base := auth.Via(bearerTokenGuard)
+	withHeader := base.Or(headerGuard)
+	withSession := base.OrSession()
+
+	app := options()
+	baseWeb := routes()
+	app.Routes = laravel.Routes{
+		API: func(route *routing.Router, _ *config.Config) {
+			route.Middleware(withHeader).Get("/or", requiredUserHandler)
+			route.Middleware(withHeader.Optional()).Get("/or-optional", maybeUserHandler)
+			route.Middleware(auth.Via(failingGuard).Or(headerGuard)).Get("/or-error", requiredUserHandler)
+			route.Middleware(base.Optional(), auth.Via(headerGuard)).Get("/nested-required", requiredUserHandler)
+			route.Middleware(base, auth.Via(headerGuard).Optional()).Get("/nested-optional", maybeUserHandler)
+		},
+		Web: func(route *routing.Router, cfg *config.Config) {
+			baseWeb(route, cfg)
+			route.Middleware(withSession).Get("/base-or-session", requiredUserHandler)
+			route.Middleware(withHeader.OrSession()).Get("/web-or-session", requiredUserHandler)
+			route.Middleware(base.Optional(), auth.Via(headerGuard).OrSession()).Get("/web-nested-or-session", requiredUserHandler)
+		},
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	abigail := createUser(t, client, "Abigail", "abigail@laravel.com", "secret")
+	giveToken(t, client, taylor, "taylor-token")
+	giveToken(t, client, abigail, "abigail-token")
+
+	// Branching from base did not attach headerGuard to withSession.
+	headerCalls.Store(0)
+	client.WithHeader("X-Api-Email", "abigail@laravel.com").Get("/base-or-session").AssertRedirect("/login")
+	if got := headerCalls.Load(); got != 0 {
+		t.Fatalf("headerGuard ran %d times on sibling guard, want 0", got)
+	}
+
+	// Or tries guards in order and skips later guards once an earlier guard succeeds.
+	client.GetJSON("/api/or").AssertUnauthorized()
+	headerCalls.Store(0)
+	client.WithToken("taylor-token").WithHeader("X-Api-Email", "abigail@laravel.com").
+		GetJSON("/api/or").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	if got := headerCalls.Load(); got != 0 {
+		t.Fatalf("second guard ran %d times when first matched, want 0", got)
+	}
+
+	client.WithHeader("X-Api-Email", "abigail@laravel.com").
+		GetJSON("/api/or").AssertOK().AssertSee("Hello, abigail@laravel.com")
+	if got := headerCalls.Load(); got != 1 {
+		t.Fatalf("second guard ran %d times, want 1", got)
+	}
+
+	// ActingAs skips the entire guard chain.
+	headerCalls.Store(0)
+	client.ActingAs(&taylor).GetJSON("/api/or").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	if got := headerCalls.Load(); got != 0 {
+		t.Fatalf("second guard ran %d times under ActingAs, want 0", got)
+	}
+
+	// An error from an earlier guard propagates instead of falling through.
+	headerCalls.Store(0)
+	client.WithHeader("X-Fail-Guard", "1").WithHeader("X-Api-Email", "abigail@laravel.com").
+		GetJSON("/api/or-error").AssertStatus(http.StatusServiceUnavailable)
+	if got := headerCalls.Load(); got != 0 {
+		t.Fatalf("second guard ran %d times after earlier error, want 0", got)
+	}
+
+	// Or + Optional allows guests when no guard matches.
+	client.GetJSON("/api/or-optional").AssertOK().AssertSee("guest")
+	client.WithHeader("X-Api-Email", "abigail@laravel.com").
+		GetJSON("/api/or-optional").AssertOK().AssertSee("user:abigail@laravel.com")
+
+	// Or + OrSession accepts either request guard or the browser session.
+	sessionClient := client.NewBrowser()
+	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
+	client.Get("/web-or-session").AssertRedirect("/login")
+	sessionClient.Get("/web-or-session").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	client.WithHeader("X-Api-Email", "abigail@laravel.com").Get("/web-or-session").AssertOK().AssertSee("Hello, abigail@laravel.com")
+
+	// Nested RequestGuard middlewares each enforce their own guard and do not leak an outer user.
+	client.GetJSON("/api/nested-required").AssertUnauthorized()
+	client.WithToken("taylor-token").GetJSON("/api/nested-required").AssertUnauthorized()
+	client.WithHeader("X-Api-Email", "abigail@laravel.com").
+		GetJSON("/api/nested-required").AssertOK().AssertSee("Hello, abigail@laravel.com")
+	client.ActingAs(&taylor).GetJSON("/api/nested-required").AssertOK().AssertSee("Hello, taylor@laravel.com")
+
+	client.WithToken("taylor-token").GetJSON("/api/nested-optional").AssertOK().AssertSee("guest")
+	client.WithToken("taylor-token").WithHeader("X-Api-Email", "abigail@laravel.com").
+		GetJSON("/api/nested-optional").AssertOK().AssertSee("user:abigail@laravel.com")
+
+	sessionClient.Get("/web-nested-or-session").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	client.WithToken("abigail-token").Get("/web-nested-or-session").AssertRedirect("/login")
+	sessionClient.WithToken("abigail-token").Get("/web-nested-or-session").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	client.ActingAs(&taylor).Get("/web-nested-or-session").AssertOK().AssertSee("Hello, taylor@laravel.com")
+}
+
+func TestOptionalRequestGuardIsolatesSessionUnlessOrSessionIsChained(t *testing.T) {
+	app := options()
+	baseWeb := routes()
+	app.Routes = laravel.Routes{
+		Web: func(route *routing.Router, cfg *config.Config) {
+			baseWeb(route, cfg)
+
+			route.Middleware(auth.Via(bearerTokenGuard).Optional()).Group(func(route *routing.Router) {
+				route.Get("/token-only", maybeUserHandler)
+				route.Get("/token-only-check", func(r *web.Request) *web.Response {
+					return web.Text(strconv.FormatBool(auth.Check(r)))
+				})
+				route.Get("/token-only-required", requiredUserHandler)
+			})
+
+			route.Middleware(auth.Via(bearerTokenGuard).OrSession().Optional()).Get("/hybrid-optional-a", maybeUserHandler)
+			route.Middleware(auth.Via(bearerTokenGuard).Optional().OrSession()).Get("/hybrid-optional-b", maybeUserHandler)
+
+			route.Middleware(auth.Via(bearerTokenGuard).OrSession().Optional()).Group(func(route *routing.Router) {
+				route.Get("/group-public", maybeUserHandler)
+				route.Middleware(auth.Authenticate{}).Get("/group-private", requiredUserHandler)
+			})
+		},
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	abigail := createUser(t, client, "Abigail", "abigail@laravel.com", "secret")
+	giveToken(t, client, abigail, "abigail-token")
+
+	sessionClient := client.NewBrowser()
+	sessionClient.PostJSON("/login", map[string]any{"email": "taylor@laravel.com", "password": "secret"}).AssertRedirect("/dashboard")
+
+	// Without OrSession, Optional ignores the browser session cookie even on web routes.
+	sessionClient.Get("/token-only").AssertOK().AssertSee("guest")
+	sessionClient.Get("/token-only-check").AssertOK().AssertSee("false")
+	sessionClient.Get("/token-only-required").AssertRedirect("/login")
+	sessionClient.WithToken("abigail-token").Get("/token-only").AssertOK().AssertSee("user:abigail@laravel.com")
+
+	// OrSession().Optional() and Optional().OrSession() are equivalent: token -> session -> guest.
+	for _, path := range []string{"/hybrid-optional-a", "/hybrid-optional-b", "/group-public"} {
+		client.Get(path).AssertOK().AssertSee("guest")
+		sessionClient.Get(path).AssertOK().AssertSee("user:taylor@laravel.com")
+		sessionClient.WithToken("abigail-token").Get(path).AssertOK().AssertSee("user:abigail@laravel.com")
+	}
+
+	// Adding Authenticate inside an OrSession().Optional() group rejects guests while allowing tokens and sessions.
+	client.Get("/group-private").AssertRedirect("/login")
+	sessionClient.Get("/group-private").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	client.WithToken("abigail-token").Get("/group-private").AssertOK().AssertSee("Hello, abigail@laravel.com")
+}
+
+type checkPasswordForm struct {
+	CurrentPassword string `json:"current_password"`
+}
+
+func (f *checkPasswordForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.CurrentPassword, rule.Required, auth.CurrentPassword))
+}
+
+func TestOptionalRequestGuardWorksOnStatelessRoutesWithValidationAndThrottling(t *testing.T) {
+	app := options()
+	app.Middleware = nil
+	app.Routes = laravel.Routes{
+		API: func(route *routing.Router, _ *config.Config) {
+			route.Middleware(auth.Via(bearerTokenGuard).Optional()).Group(func(route *routing.Router) {
+				route.Get("/optional", maybeUserHandler)
+				route.Get("/required", requiredUserHandler)
+				route.Get("/check", func(r *web.Request) *web.Response {
+					return web.Text(strconv.FormatBool(auth.Check(r)))
+				})
+				route.Post("/password", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[checkPasswordForm](); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.NoContent()
+				})
+				route.Post("/logout", func(r *web.Request) *web.Response {
+					if err := auth.Logout(r); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.NoContent()
+				})
+				route.Middleware(middleware.ThrottlePerMinute(1)).Get("/limited", maybeUserHandler)
+			})
+		},
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	giveToken(t, client, taylor, "taylor-token")
+
+	// r.User, auth.Authenticated, and auth.Check all work without auth.Session.
+	client.GetJSON("/api/optional").AssertOK().AssertSee("guest")
+	client.WithToken("taylor-token").GetJSON("/api/optional").AssertOK().AssertSee("user:taylor@laravel.com")
+	client.GetJSON("/api/required").AssertUnauthorized()
+	client.WithToken("taylor-token").GetJSON("/api/required").AssertOK().AssertSee("Hello, taylor@laravel.com")
+	client.GetJSON("/api/check").AssertOK().AssertSee("false")
+	client.WithToken("taylor-token").GetJSON("/api/check").AssertOK().AssertSee("true")
+
+	// CurrentPassword rejects stateless optional guests with 422 instead of panicking.
+	client.PostJSON("/api/password", map[string]string{"current_password": "secret"}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.current_password.0", "The password is incorrect.")
+	client.WithToken("taylor-token").PostJSON("/api/password", map[string]string{"current_password": "secret"}).
+		AssertStatus(http.StatusNoContent)
+
+	// Session-only methods return an error cleanly for optional guests as well.
+	client.PostJSON("/api/logout", nil).AssertStatus(http.StatusInternalServerError)
+
+	// Throttling keys guests by IP and authenticated callers by user ID.
+	client.GetJSON("/api/limited").AssertOK().AssertSee("guest")
+	client.GetJSON("/api/limited").AssertStatus(http.StatusTooManyRequests)
+	client.WithToken("taylor-token").GetJSON("/api/limited").AssertOK().AssertSee("user:taylor@laravel.com")
+	client.WithToken("taylor-token").GetJSON("/api/limited").AssertStatus(http.StatusTooManyRequests)
+}
+
+func TestRequestGuardPanicsOnNilGuardFunctions(t *testing.T) {
+	t.Run("Via", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected Via(nil) to panic")
+			}
+		}()
+		_ = auth.Via[User](nil)
+	})
+
+	t.Run("Or", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected Or(nil) to panic")
+			}
+		}()
+		_ = auth.Via(bearerTokenGuard).Or(nil)
+	})
 }

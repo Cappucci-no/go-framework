@@ -2,6 +2,7 @@ package auth
 
 import (
 	"net/http"
+	"slices"
 
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/urls"
@@ -75,48 +76,132 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 	return web.RedirectRoute("verification.notice")
 }
 
-// Via returns a request-guard middleware that authenticates each request by
+// Via returns a [RequestGuard] middleware that authenticates each request by
 // calling user instead of reading a session, such as for bearer-token API
 // routes. Return nil, nil from user to reject the request with
 // [ErrUnauthenticated]:
 //
 //	route.Middleware(auth.Via(apiTokens)).Get("/me", users.Me)
 //
+// Chain [RequestGuard.Or] to try additional request guards in order,
+// [RequestGuard.OrSession] to fall back to the session guard, and
+// [RequestGuard.Optional] to let unauthenticated requests continue as guests.
+//
 // Once authenticated, [User], r.User, [Can], and [Authorize] read the guard's
 // user. Routes using Via do not require a session, so [Attempt], [Login],
 // [Logout], [LogoutCurrentDevice], and [UpdatePassword] return an error on
 // stateless routes. Password resets and [VerifyEmail] still work using the
-// application's configured [Users] provider.
-func Via[U Authenticatable](user func(r *web.Request) (*U, error)) web.Middleware {
-	return via[U]{user}
+// application's configured [Users] provider. Via panics if user is nil.
+func Via[U Authenticatable](user func(r *web.Request) (*U, error)) RequestGuard[U] {
+	if user == nil {
+		panic("auth: Via requires a non-nil guard function")
+	}
+
+	return RequestGuard[U]{guards: []func(r *web.Request) (*U, error){user}}
 }
 
-type via[U Authenticatable] struct {
-	guard func(r *web.Request) (*U, error)
+// RequestGuard is the middleware returned by [Via]. By default, requests that
+// no guard authenticates fail with [ErrUnauthenticated].
+type RequestGuard[U Authenticatable] struct {
+	guards   []func(r *web.Request) (*U, error)
+	session  bool
+	optional bool
 }
 
-func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
-	user, ok := actingAs[U](r.Context())
-	if !ok {
+// Or returns a copy of m that tries user when earlier request guards return
+// nil, nil. Guards run in the order they are chained, and the first non-nil
+// user wins. An error from an earlier guard stops the chain and fails the
+// request. Or panics if user is nil.
+func (m RequestGuard[U]) Or(user func(r *web.Request) (*U, error)) RequestGuard[U] {
+	if user == nil {
+		panic("auth: RequestGuard.Or requires a non-nil guard function")
+	}
+	m.guards = slices.Concat(m.guards, []func(r *web.Request) (*U, error){user})
+
+	return m
+}
+
+// OrSession returns a copy of m that falls back to [Session] for U when no
+// request guard authenticates the request. Use it on routes that run
+// [Session] (such as in the web group or API routes with StartSession and
+// Session) and accept either a request credential or a browser session cookie.
+//
+// If neither a request guard nor the session authenticates the request, it
+// fails with [ErrUnauthenticated] unless [RequestGuard.Optional] is also
+// chained. Handle fails with an error when the route has no [Session]
+// middleware or when its [Session] authenticates a different user type.
+func (m RequestGuard[U]) OrSession() RequestGuard[U] {
+	m.session = true
+
+	return m
+}
+
+// Optional returns a copy of m that lets the request continue as a guest when
+// none of the configured guards authenticate it, so r.User and [User] return
+// nil instead of failing with [ErrUnauthenticated] or panicking on stateless
+// routes.
+//
+// Without [RequestGuard.OrSession], an unauthenticated request stays a guest
+// even on routes with [Session]. Chain both OrSession and Optional (in either
+// order) to try the request guard, then the session guard, and still allow
+// guests.
+func (m RequestGuard[U]) Optional() RequestGuard[U] {
+	m.optional = true
+
+	return m
+}
+
+// Handle runs the configured request guards in order, falling back to the
+// session guard or guest state according to [RequestGuard.OrSession] and
+// [RequestGuard.Optional], and forwards the request to next.
+func (m RequestGuard[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	var sg *guard[U]
+	if m.session {
 		var err error
-		if user, err = m.guard(r); err != nil {
+		if sg, err = sessionGuard[U](r.Context()); err != nil {
 			return web.Fail(err)
 		}
 	}
-	if user == nil {
-		return web.Fail(ErrUnauthenticated)
-	}
 
-	// On a route with a session, the session's guard holds the user.
-	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
-		g.set(user)
+	if user, acting := actingAs[U](r.Context()); acting {
+		if user == nil && !m.optional {
+			return web.Fail(ErrUnauthenticated)
+		}
 
 		return next(r)
 	}
 
-	g := &guard[U]{user: user}
+	user, err := m.authenticate(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if user != nil {
+		return next(r.WithContext(authguard.With(r.Context(), &guard[U]{user: user})))
+	}
 
-	return next(r.WithContext(authguard.With(r.Context(), g)))
+	if m.session {
+		if !m.optional && sg.currentUser() == nil {
+			return web.Fail(ErrUnauthenticated)
+		}
+
+		return next(r.WithContext(authguard.With(r.Context(), sg)))
+	}
+	if m.optional {
+		return next(r.WithContext(authguard.With(r.Context(), &guard[U]{})))
+	}
+
+	return web.Fail(ErrUnauthenticated)
+}
+
+func (m RequestGuard[U]) authenticate(r *web.Request) (*U, error) {
+	for _, guard := range m.guards {
+		user, err := guard(r)
+		if err != nil || user != nil {
+			return user, err
+		}
+	}
+
+	return nil, nil
 }
 
 // RedirectIntended redirects the user to the URL saved in the session when
