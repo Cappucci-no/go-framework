@@ -993,3 +993,260 @@ func TestOptionsRegisterNamedStoresRespectEnvAndTestDefaults(t *testing.T) {
 		t.Fatalf("isolated cache.Get = (%v, %v), want miss", ok, err)
 	}
 }
+
+type subpkgOrderParent struct{ order *[]string }
+type subpkgOrderFirst struct{ order *[]string }
+type subpkgOrderNested struct{ order *[]string }
+type subpkgOrderSecond struct{ order *[]string }
+type subpkgOrderOther struct{ order *[]string }
+
+func (p subpkgOrderParent) Register(app *laravel.Registrar) error {
+	*p.order = append(*p.order, "parent")
+	app.Packages(subpkgOrderFirst(p), subpkgOrderSecond(p))
+	return nil
+}
+
+func (p subpkgOrderFirst) Register(app *laravel.Registrar) error {
+	*p.order = append(*p.order, "first")
+	app.Packages(subpkgOrderNested(p))
+	return nil
+}
+
+func (p subpkgOrderNested) Register(*laravel.Registrar) error {
+	*p.order = append(*p.order, "nested")
+	return nil
+}
+
+func (p subpkgOrderSecond) Register(*laravel.Registrar) error {
+	*p.order = append(*p.order, "second")
+	return nil
+}
+
+func (p subpkgOrderOther) Register(*laravel.Registrar) error {
+	*p.order = append(*p.order, "other")
+	return nil
+}
+
+type failingSubpkgChild struct{}
+
+func (failingSubpkgChild) Register(*laravel.Registrar) error {
+	return errors.New("child misconfigured")
+}
+
+type failingSubpkgParent struct{}
+
+func (failingSubpkgParent) Register(app *laravel.Registrar) error {
+	app.Packages(failingSubpkgChild{})
+	return nil
+}
+
+func TestRegistrarPackagesRunsSubpackagesInOrderAndAttributesErrors(t *testing.T) {
+	var order []string
+	laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{
+			subpkgOrderParent{&order},
+			subpkgOrderOther{&order},
+		},
+		Register: func(*laravel.Registrar) error {
+			order = append(order, "app")
+			return nil
+		},
+	})
+
+	want := []string{"parent", "first", "nested", "second", "other", "app"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order = %v, want %v", order, want)
+	}
+
+	_, err := laravel.New(laravel.Options{
+		Config:   laraveltest.Config(),
+		Packages: []laravel.Package{failingSubpkgParent{}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "the package laravel_test.failingSubpkgChild: child misconfigured") {
+		t.Fatalf("New returned %v, want error naming failingSubpkgChild", err)
+	}
+
+	var typedNil *quotes
+	_, err = laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.Packages(nil, typedNil)
+		})},
+	})
+	if err == nil || !strings.Contains(err.Error(), "Packages is given nil") {
+		t.Fatalf("New returned %v, want nil package error", err)
+	}
+}
+
+type sharedSubpkg struct {
+	label string
+	runs  *int
+}
+
+func (p sharedSubpkg) Register(app *laravel.Registrar) error {
+	*p.runs++
+	label := p.label
+	app.Web(func(route *routing.Router, _ *config.Config) {
+		route.Get("/shared", func(*web.Request) *web.Response {
+			return web.Text(label)
+		})
+	})
+	return nil
+}
+
+type firstBundler struct{ runs *int }
+
+func (p firstBundler) Register(app *laravel.Registrar) error {
+	app.Packages(sharedSubpkg{label: "default", runs: p.runs})
+	return nil
+}
+
+type secondBundler struct{ runs *int }
+
+func (p secondBundler) Register(app *laravel.Registrar) error {
+	app.Packages(sharedSubpkg{label: "default", runs: p.runs})
+	return nil
+}
+
+type cycleSubpkgA struct{ runs *int }
+type cycleSubpkgB struct{ runs *int }
+
+func (p cycleSubpkgA) Register(app *laravel.Registrar) error {
+	*p.runs++
+	app.Packages(cycleSubpkgB(p))
+	return nil
+}
+
+func (p cycleSubpkgB) Register(app *laravel.Registrar) error {
+	*p.runs++
+	app.Packages(cycleSubpkgA(p))
+	return nil
+}
+
+func TestRegistrarPackagesDeduplicatesSharedAndCyclicSubpackages(t *testing.T) {
+	sharedRuns, cycleRuns := 0, 0
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{
+			firstBundler{&sharedRuns},
+			secondBundler{&sharedRuns},
+			cycleSubpkgA{&cycleRuns},
+		},
+	})
+
+	if sharedRuns != 1 {
+		t.Fatalf("sharedSubpkg ran %d times, want 1", sharedRuns)
+	}
+	if cycleRuns != 2 {
+		t.Fatalf("cycle packages ran %d times total, want 2", cycleRuns)
+	}
+	client.Get("/shared").AssertOK().AssertSee("default")
+
+	// When the application explicitly lists the shared package in Options.Packages,
+	// its configured instance runs once and bundled defaults are skipped.
+	explicitRuns := 0
+	explicit := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{
+			firstBundler{&explicitRuns},
+			sharedSubpkg{label: "custom", runs: &explicitRuns},
+		},
+	})
+	if explicitRuns != 1 {
+		t.Fatalf("explicit sharedSubpkg ran %d times, want 1", explicitRuns)
+	}
+	explicit.Get("/shared").AssertOK().AssertSee("custom")
+}
+
+type healthChecksBuilder struct {
+	names []string
+}
+
+func (h *healthChecksBuilder) add(name string) {
+	h.names = append(h.names, name)
+}
+
+func healthChecksFor(app *laravel.Registrar) *healthChecksBuilder {
+	return laravel.Builder[healthChecksBuilder](app)
+}
+
+type healthOwnerPackage struct{}
+
+func (healthOwnerPackage) Register(app *laravel.Registrar) error {
+	healthChecksFor(app)
+	app.Web(func(route *routing.Router, _ *config.Config) {
+		route.Get("/health", func(r *web.Request) *web.Response {
+			checks := laravel.ServicesOf[*healthChecksBuilder](r)
+			return web.Text(strings.Join(checks.names, ","))
+		})
+	})
+	return nil
+}
+
+type queueHealthPackage struct{}
+
+func (queueHealthPackage) Register(app *laravel.Registrar) error {
+	healthChecksFor(app).add("queue")
+	return nil
+}
+
+type replaceableService struct{ source string }
+
+type replaceableServicePackage struct{}
+
+func (replaceableServicePackage) Register(app *laravel.Registrar) error {
+	app.Services(&replaceableService{source: "package"})
+	return nil
+}
+
+func TestBuilderCollectsRegistrationsAndSupportsOverrides(t *testing.T) {
+	// Touching the builder in the owning package binds an empty default.
+	empty := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{healthOwnerPackage{}},
+	})
+	if body := empty.Get("/health").AssertOK().Body; body != "" {
+		t.Fatalf("/health body = %q, want empty", body)
+	}
+
+	// Other packages (even listed before the owner) and Options.Register share the builder.
+	populated := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{queueHealthPackage{}, healthOwnerPackage{}},
+		Register: func(app *laravel.Registrar) error {
+			healthChecksFor(app).add("disk")
+			return nil
+		},
+	})
+	if body := populated.Get("/health").AssertOK().Body; body != "queue,disk" {
+		t.Fatalf("/health body = %q, want %q", body, "queue,disk")
+	}
+
+	// Explicit Services registration in Options.Register replaces a builder.
+	replacedBuilder := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{healthOwnerPackage{}, queueHealthPackage{}},
+		Register: func(app *laravel.Registrar) error {
+			app.Services(&healthChecksBuilder{names: []string{"override"}})
+			return nil
+		},
+	})
+	if body := replacedBuilder.Get("/health").AssertOK().Body; body != "override" {
+		t.Fatalf("/health body = %q, want %q", body, "override")
+	}
+
+	// Explicit Services registration in Options.Register also replaces a package's Services value.
+	replacedService := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{replaceableServicePackage{}},
+		Register: func(app *laravel.Registrar) error {
+			app.Services(&replaceableService{source: "application"})
+			return nil
+		},
+	})
+	got := laravel.ServicesOf[*replaceableService](replacedService.Context())
+	if got.source != "application" {
+		t.Fatalf("ServicesOf source = %q, want %q", got.source, "application")
+	}
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("laravel.Builder(nil) did not panic")
+		}
+	}()
+	laravel.Builder[healthChecksBuilder](nil)
+}
