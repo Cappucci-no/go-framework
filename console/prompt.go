@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/term"
 
+	"go.laravel.com/config"
 	"go.laravel.com/internal/terminal"
 )
 
@@ -206,6 +207,29 @@ func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (
 	answer, err := c.ask(ctx, p)
 
 	return answer == "yes", err
+}
+
+// ConfirmToProceed asks for confirmation before a destructive command runs in
+// production. When force is true or the application is not running in
+// production, it returns true without prompting. In production without force,
+// it warns that the application is in production, asks for confirmation with a
+// default of false, prints "Command cancelled." if the user declines, and
+// returns whether the command should proceed.
+func (c *Console) ConfirmToProceed(ctx context.Context, force bool) (bool, error) {
+	if force || config.From(ctx).App.Env != config.Production {
+		return true, nil
+	}
+
+	c.Warn("The application is in production.")
+	confirmed, err := c.Confirm(ctx, "Are you sure you want to run this command?", false)
+	if err != nil {
+		return false, err
+	}
+	if !confirmed {
+		c.Info("Command cancelled.")
+	}
+
+	return confirmed, nil
 }
 
 // confirm asks a yes-or-no question in raw mode on a terminal, matching the

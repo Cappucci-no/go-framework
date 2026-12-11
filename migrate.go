@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/schemadump"
@@ -89,8 +88,10 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 		}
 		seed = true
 	}
-	if err := m.app.confirmInProduction(ctx, c, m.force); err != nil {
+	if ok, err := c.ConfirmToProceed(ctx, m.force); err != nil {
 		return err
+	} else if !ok {
+		return errCancelled
 	}
 	if err := m.app.createMissingDatabase(ctx, c, target, m.force); err != nil {
 		return err
@@ -345,27 +346,6 @@ func (a *App) basePath(path string) string {
 	}
 
 	return filepath.Join(a.Config().App.BasePath, path)
-}
-
-// confirmInProduction asks before a command changes a production database,
-// unless it was given --force.
-func (a *App) confirmInProduction(ctx context.Context, c *console.Console, force bool) error {
-	if force || a.Config().App.Env != config.Production {
-		return nil
-	}
-
-	c.Warn("The application is in production.")
-	confirmed, err := c.Confirm(ctx, "Are you sure you want to run this command?", false)
-	if err != nil {
-		return err
-	}
-	if !confirmed {
-		c.Info("Command cancelled.")
-
-		return errCancelled
-	}
-
-	return nil
 }
 
 // createMissingDatabase offers to create the target's database when its

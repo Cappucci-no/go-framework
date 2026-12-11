@@ -77,8 +77,10 @@ func (s *dbSeedCommand) Run(ctx context.Context, c *console.Console) error {
 			return err
 		}
 	}
-	if err := s.app.confirmInProduction(ctx, c, s.force); err != nil {
+	if ok, err := c.ConfirmToProceed(ctx, s.force); err != nil {
 		return err
+	} else if !ok {
+		return errCancelled
 	}
 
 	return s.app.runSeeders(ctx, c, target.conn, seeders)

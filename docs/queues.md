@@ -1302,6 +1302,8 @@ To delete all pending jobs from a queue (like emails queued by mistake), run `qu
 laravel queue:clear database --queue=emails
 ```
 
+Because clearing can't be undone, `queue:clear` asks for confirmation in production. Pass `--force` to skip the prompt.
+
 > [!NOTE]
 > When using [Laravel Cloud managed queues](#laravel-cloud), permanently failed jobs are tracked in the Laravel Cloud dashboard rather than your database's `failed_jobs` table. You can inspect error details and payloads, retry individual or bulk failed jobs, and delete failed records directly from the dashboard without running commands against your server.
 

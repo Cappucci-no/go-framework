@@ -271,3 +271,60 @@ func TestAnOutputAssertionNamesTheStreamThatHasTheText(t *testing.T) {
 		}
 	}
 }
+
+type purgeCommand struct {
+	force bool
+}
+
+func (*purgeCommand) Name() string        { return "purge" }
+func (*purgeCommand) Description() string { return "Purge records" }
+
+func (p *purgeCommand) Flags(flags *flag.FlagSet) {
+	flags.BoolVar(&p.force, "force", false, "Run without asking in production")
+}
+
+func (p *purgeCommand) Run(ctx context.Context, c *console.Console) error {
+	ok, err := c.ConfirmToProceed(ctx, p.force)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return console.Exit(1)
+	}
+	c.Line("Purged.")
+
+	return nil
+}
+
+func TestConfirmToProceedGuardsDestructiveCommandsInProduction(t *testing.T) {
+	options := laravel.Options{Commands: []laravel.Command{&purgeCommand{}}}
+
+	laraveltest.New(t, options, laraveltest.Env(map[string]string{"APP_ENV": "local"})).
+		Command("purge").
+		AssertSuccessful().
+		AssertOutputContains("Purged.")
+
+	production := laraveltest.New(t, options, laraveltest.Env(map[string]string{"APP_ENV": "production"}))
+
+	production.Command("purge",
+		laraveltest.Answer("Are you sure you want to run this command?", "n"),
+	).
+		AssertExitCode(1).
+		AssertErrorOutputContains("The application is in production.").
+		AssertErrorOutputContains("Command cancelled.")
+
+	production.Command("purge").
+		AssertExitCode(1).
+		AssertErrorOutputContains("Command cancelled.")
+
+	production.Command("purge",
+		laraveltest.Answer("Are you sure you want to run this command?", "yes"),
+	).
+		AssertSuccessful().
+		AssertOutputContains("Purged.")
+
+	production.Command("purge --force").
+		AssertSuccessful().
+		AssertOutputContains("Purged.").
+		AssertErrorOutputMissing("production")
+}

@@ -305,6 +305,7 @@ func (s *workerSignals) check(ctx context.Context, c *console.Console, printing 
 
 type queueClearCommand struct {
 	queue string
+	force bool
 }
 
 func (*queueClearCommand) Name() string        { return "queue:clear" }
@@ -316,6 +317,7 @@ func (*queueClearCommand) Arguments() []Argument {
 
 func (q *queueClearCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&q.queue, "queue", "", "The `queue` to clear; omit it for the connection's queue")
+	flags.BoolVar(&q.force, "force", false, "Clear without asking in production")
 }
 
 func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
@@ -329,6 +331,11 @@ func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
 		return fmt.Errorf("queue connection `%s` isn't defined", connection)
 	}
 	name := cmp.Or(q.queue, own)
+	if confirmed, err := c.ConfirmToProceed(ctx, q.force); err != nil {
+		return err
+	} else if !confirmed {
+		return errCancelled
+	}
 	deleted, err := jobs.Clear(ctx, connection, name)
 	switch {
 	case err != nil:

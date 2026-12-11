@@ -381,6 +381,18 @@ queue, err := c.Ask(ctx, "Which queue?", console.Default("default"))
 
 Each prompt takes the command's context, so if the person presses Ctrl+C during a prompt, the prompt returns the context's error. Returning that error exits the command with status 130 without reporting an error.
 
+For destructive commands that should pause before running in production, call `ConfirmToProceed` with your command's `--force` flag. When `APP_ENV` is `production` and `force` is `false`, Laravel warns that the application is in production and asks for confirmation with a default of no, returning `false` after printing `"Command cancelled."` if the user declines:
+
+```go
+ok, err := c.ConfirmToProceed(ctx, p.force)
+if err != nil {
+	return err
+}
+if !ok {
+	return console.Exit(1)
+}
+```
+
 <a name="validating-answers"></a>
 ### Validating answers
 
