@@ -9,6 +9,7 @@
     - [Choosing a limit for each request](#choosing-a-limit-for-each-request)
     - [Responses](#responses)
 - [Limiting your own code](#limiting-your-own-code)
+    - [Clearing attempts](#clearing-attempts)
     - [Counting only some attempts](#counting-only-some-attempts)
     - [Outside a request](#outside-a-request)
 - [Testing](#testing)
@@ -253,10 +254,10 @@ To enforce several windows against the same action (like `WithLimits` on route m
 _, err := rate.Attempt(r, fmt.Sprintf("messages:%d", user.ID), rate.PerMinute(5), rate.PerDay(100))
 ```
 
-<a name="counting-only-some-attempts"></a>
-### Counting only some attempts
+<a name="clearing-attempts"></a>
+### Clearing attempts
 
-Sometimes only failed attempts should count against a limit. On a login form, for example, you want to throttle repeated wrong passwords without counting successful logins. Call `rate.Check` to verify the remaining capacity without counting an attempt, call `rate.Hit` only when an attempt fails, and call `rate.Clear` to reset the count on success.
+Sometimes a successful action should reset a client's rate limit. On a login form, for example, you want to throttle repeated wrong passwords and clear the count once the user logs in. Call `rate.Attempt` before checking the password so concurrent requests can't slip past the limit while passwords are being verified, then call `rate.Clear` after login succeeds.
 
 This login handler allows 5 failed attempts per minute for each email address and IP address, and clears the count once the user logs in:
 
@@ -296,7 +297,7 @@ func Store(r *web.Request) *web.Response {
 
 	key := "login:" + strings.ToLower(form.Email) + "|" + r.IP()
 
-	if _, err := rate.Check(r, key, limit); err != nil {
+	if _, err := rate.Attempt(r, key, limit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 			return web.Fail(tooMany.On(
 				"email",
@@ -308,12 +309,6 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	if err := auth.Attempt(r, form.Email, form.Password, false); err != nil {
-		if _, failed := errors.AsType[*web.InputError](err); failed {
-			if hitErr := rate.Hit(r, key, limit); hitErr != nil {
-				return web.Fail(hitErr)
-			}
-		}
-
 		return web.Fail(err)
 	}
 
@@ -326,6 +321,75 @@ func Store(r *web.Request) *web.Response {
 ```
 
 On a form, a `429` page would replace the login page, and the user would lose what they typed. So the handler calls the error's `On` method, which turns it into a validation error on the `email` field. Laravel sends the user back to the form with their input and shows the message, with `:seconds` replaced by the wait, rounded up to whole seconds.
+
+<a name="counting-only-some-attempts"></a>
+### Counting only some attempts
+
+Other times you only want to count failed attempts without letting a valid request clear previous failures. When redeeming a coupon code, for example, valid codes shouldn't count against the user's limit, and a valid code shouldn't reset their failed guesses. Call `rate.Check` to verify the remaining capacity without counting an attempt, then call `rate.Hit` only when the attempt fails.
+
+This handler allows 5 invalid coupon codes per hour for each user:
+
+```go
+package coupons
+
+import (
+	"errors"
+	"fmt"
+
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/rate"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+
+	"app/models"
+)
+
+type RedeemCoupon struct {
+	Code string `json:"code"`
+}
+
+func (f *RedeemCoupon) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Code, rule.Required, rule.Max(64)),
+	)
+}
+
+func Store(r *web.Request) *web.Response {
+	user := r.User[models.User]()
+
+	form, err := r.Validate[RedeemCoupon]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	limit := rate.PerHour(5)
+	key := fmt.Sprintf("coupon-failures:%d", user.ID)
+
+	if _, err := rate.Check(r, key, limit); err != nil {
+		return web.Fail(err)
+	}
+
+	coupon, err := model.Query[models.Coupon]().
+		WhereEq("code", form.Code).
+		First(r)
+	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
+		if hitErr := rate.Hit(r, key, limit); hitErr != nil {
+			return web.Fail(hitErr)
+		}
+
+		return web.Invalid("code", "That coupon code is invalid.")
+	}
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	// Apply coupon...
+
+	return web.Back()
+}
+```
 
 <a name="outside-a-request"></a>
 ### Outside a request

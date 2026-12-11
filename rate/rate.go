@@ -3,10 +3,11 @@
 // can guess a password.
 //
 // [Attempt] records an attempt for a key and checks whether it falls within a
-// [Limit]. When you want to count only some attempts, such as failed logins,
-// use [Check], [Hit], and [Clear] instead. Counts live in the application's
-// default cache, so every server sharing that cache store shares the same
-// limits. Pass the request or application context to each function:
+// [Limit], and [Clear] resets the key's count. When you want to count only
+// some attempts, use [Check] and [Hit] to inspect and increment the count in
+// separate steps. Counts live in the application's default cache, so every
+// server sharing that cache store shares the same limits. Pass the request or
+// application context to each function:
 //
 //	if _, err := rate.Attempt(r, "messages:"+userID, rate.PerMinute(5)); err != nil {
 //		return web.Fail(err)

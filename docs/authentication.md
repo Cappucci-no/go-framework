@@ -255,7 +255,7 @@ Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` 
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-Throttle your login handler so an attacker can't try thousands of passwords a minute. To count only failed attempts and clear the counter once the user signs in, check the [rate limit](rate-limiting.md#counting-only-some-attempts) before calling `auth.Attempt` and call `rate.Hit` only on failure:
+Throttle your login handler so an attacker can't try thousands of passwords a minute. Count the attempt with `rate.Attempt` before calling `auth.Attempt`, and [clear the count](rate-limiting.md#clearing-attempts) once the user signs in:
 
 ```go
 package sessions
@@ -279,7 +279,7 @@ func Store(r *web.Request) *web.Response {
 	limit := rate.PerMinute(5)
 	key := "login:" + strings.ToLower(str.ASCII(form.Email)) + "|" + r.IP()
 
-	if _, err := rate.Check(r, key, limit); err != nil {
+	if _, err := rate.Attempt(r, key, limit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 			return web.Fail(tooMany.On("email", "Too many login attempts. Please try again later."))
 		}
@@ -288,12 +288,12 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
-		_, _ = rate.Hit(r, key, limit)
-
 		return web.Fail(err)
 	}
 
-	_ = rate.Clear(r, key)
+	if err := rate.Clear(r, key); err != nil {
+		return web.Fail(err)
+	}
 
 	return auth.RedirectIntendedRoute("dashboard")
 }
