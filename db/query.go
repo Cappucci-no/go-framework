@@ -200,14 +200,14 @@ func (q *Query) conn(ctx context.Context) *DB {
 
 func (q *Query) clone() *Query {
 	c := *q
-	c.columns = q.columns[:len(q.columns):len(q.columns)]
-	c.joins = q.joins[:len(q.joins):len(q.joins)]
-	c.joined = q.joined[:len(q.joined):len(q.joined)]
-	c.wheres = q.wheres[:len(q.wheres):len(q.wheres)]
-	c.groups = q.groups[:len(q.groups):len(q.groups)]
-	c.havings = q.havings[:len(q.havings):len(q.havings)]
-	c.orders = q.orders[:len(q.orders):len(q.orders)]
-	c.unions = q.unions[:len(q.unions):len(q.unions)]
+	c.columns = slices.Clip(q.columns)
+	c.joins = slices.Clip(q.joins)
+	c.joined = slices.Clip(q.joined)
+	c.wheres = slices.Clip(q.wheres)
+	c.groups = slices.Clip(q.groups)
+	c.havings = slices.Clip(q.havings)
+	c.orders = slices.Clip(q.orders)
+	c.unions = slices.Clip(q.unions)
 
 	return &c
 }

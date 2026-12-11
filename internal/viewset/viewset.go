@@ -156,7 +156,7 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 	}
 	t.Funcs(funcs)
 	for _, f := range c.text.closure(name) {
-		for _, tree := range f.ordered() {
+		for _, tree := range f.trees {
 			if _, err := t.AddParseTree(tree.Name, tree); err != nil {
 				return err
 			}
@@ -243,27 +243,10 @@ type compiled struct {
 // A library is the parsed files of one kind, HTML or text, by name.
 type library map[string]*file
 
-// A file is one view's parse trees: its own, named after it, and its
-// {{define}} blocks.
+// A file holds a view's {{define}} blocks in name order, then its own tree.
 type file struct {
-	name  string
-	trees map[string]*parse.Tree
+	trees []*parse.Tree
 	refs  []string
-}
-
-// ordered returns the file's blocks, then its own tree, in a fixed order.
-func (f *file) ordered() []*parse.Tree {
-	var trees []*parse.Tree
-	for _, name := range slices.Sorted(maps.Keys(f.trees)) {
-		if name != f.name {
-			trees = append(trees, f.trees[name])
-		}
-	}
-	if tree := f.trees[f.name]; tree != nil {
-		trees = append(trees, tree)
-	}
-
-	return trees
 }
 
 func (s *Set) compile() *compiled {
@@ -287,8 +270,8 @@ func (s *Set) compile() *compiled {
 			errs = append(errs, fmt.Errorf("view: %s doesn't parse: %w", src.path, err))
 			continue
 		}
-		f := &file{name: src.name, trees: trees}
-		for _, tree := range f.ordered() {
+		f := &file{trees: trees}
+		for _, tree := range trees {
 			f.refs = append(f.refs, references(tree.Root)...)
 		}
 		lib[src.name] = f
@@ -365,22 +348,22 @@ func collect(fsys fs.FS, prefix string, sources map[string]source) error {
 	})
 }
 
-// parseTrees parses a view's file into its parse trees, by name. HTML views
-// parse as text/template does too: html/template escapes a tree only when
-// it executes.
-func parseTrees(src source, funcs texttemplate.FuncMap) (map[string]*parse.Tree, error) {
+// HTML views also parse as text/template: html/template escapes a tree
+// only when it executes.
+func parseTrees(src source, funcs texttemplate.FuncMap) ([]*parse.Tree, error) {
 	t, err := texttemplate.New(src.name).Funcs(funcs).Parse(src.text)
 	if err != nil {
 		return nil, err
 	}
-	trees := map[string]*parse.Tree{}
+	var blocks []*parse.Tree
 	for _, x := range t.Templates() {
-		if x.Tree != nil {
-			trees[x.Name()] = x.Tree
+		if x != t {
+			blocks = append(blocks, x.Tree)
 		}
 	}
+	slices.SortFunc(blocks, func(a, b *parse.Tree) int { return cmp.Compare(a.Name, b.Name) })
 
-	return trees, nil
+	return append(blocks, t.Tree), nil
 }
 
 // references returns the names that a tree may include: those of the
@@ -489,7 +472,7 @@ func (c *compiled) view(name string) (*view, error) {
 
 	pristine := template.New(name)
 	for _, f := range c.html.closure(name) {
-		for _, tree := range f.ordered() {
+		for _, tree := range f.trees {
 			if _, err := pristine.AddParseTree(tree.Name, tree.Copy()); err != nil {
 				return nil, err
 			}

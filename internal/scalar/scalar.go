@@ -3,6 +3,7 @@
 package scalar
 
 import (
+	"encoding"
 	"math"
 	"math/big"
 	"reflect"
@@ -29,6 +30,43 @@ func IsNil(v any) bool {
 	rv := reflect.ValueOf(v)
 
 	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+// TextMarshaler returns the marshaler for v or its address. For a pointer
+// receiver on an unaddressable value, it returns a pointer to a copy.
+func TextMarshaler(v reflect.Value) (encoding.TextMarshaler, bool) {
+	if !v.IsValid() || !v.CanInterface() || (v.Kind() == reflect.Pointer && v.IsNil()) {
+		return nil, false
+	}
+	if tm, ok := v.Interface().(encoding.TextMarshaler); ok {
+		return tm, true
+	}
+	if v.CanAddr() && v.Addr().CanInterface() {
+		tm, ok := v.Addr().Interface().(encoding.TextMarshaler)
+		return tm, ok
+	}
+	if !reflect.PointerTo(v.Type()).Implements(reflect.TypeFor[encoding.TextMarshaler]()) {
+		return nil, false
+	}
+	cp := reflect.New(v.Type())
+	cp.Elem().Set(v)
+
+	return cp.Interface().(encoding.TextMarshaler), true
+}
+
+// NumberString formats a number without an exponent or returns an empty
+// string for other values.
+func NumberString(v reflect.Value) string {
+	switch {
+	case v.CanInt():
+		return strconv.FormatInt(v.Int(), 10)
+	case v.CanUint():
+		return strconv.FormatUint(v.Uint(), 10)
+	case v.CanFloat():
+		return strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits())
+	}
+
+	return ""
 }
 
 // ParseBool coerces a scalar request value to bool. Empty strings are rejected

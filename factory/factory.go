@@ -207,9 +207,16 @@ func (f *Factory[M]) HasWith[R any](relation string, count int, children *Factor
 }
 
 func (f *Factory[M]) has[R any](relation string, count int, children *Factory[R], values func(i int) db.Values) *Factory[M] {
+	nested := children.loads()
+	loads := make([]string, len(nested)+1)
+	loads[0] = relation
+	for i, load := range nested {
+		loads[i+1] = relation + "." + load
+	}
+
 	g := f.clone()
 	g.children = append(g.children, child[M]{
-		loads: append([]string{relation}, prefixed(relation, children.loads())...),
+		loads: loads,
 		create: func(ctx context.Context, fake *Faker, recycled pool, m *M) error {
 			recycled = recycled.with(children.recycled)
 			relate := func(r *R) error { return model.Relate(m, relation, r) }
@@ -549,15 +556,6 @@ func (f *Factory[M]) loads() []string {
 	}
 
 	return loads
-}
-
-func prefixed(relation string, loads []string) []string {
-	paths := make([]string, len(loads))
-	for i, load := range loads {
-		paths[i] = relation + "." + load
-	}
-
-	return paths
 }
 
 func (f *Factory[M]) clone() *Factory[M] {

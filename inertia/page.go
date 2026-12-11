@@ -197,12 +197,8 @@ func (st *state) page(r *web.Request, component string, props Props) (*page, err
 	}
 	if r.HasSession() {
 		s := r.Session()
-		if _, ok := s.Pull[any](clearHistoryKey); ok {
-			p.ClearHistory = true
-		}
-		if _, ok := s.Pull[any](preserveFragmentKey); ok {
-			p.PreserveFragment = true
-		}
+		_, p.ClearHistory = s.Pull[any](clearHistoryKey)
+		_, p.PreserveFragment = s.Pull[any](preserveFragmentKey)
 		if flashed, ok := s.Value[map[string]string](flashKey); ok && len(flashed) > 0 {
 			s.Forget(flashKey)
 			values := make(map[string]jsontext.Value, len(flashed))

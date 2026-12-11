@@ -297,7 +297,6 @@ func validationErrors(r *web.Request, all bool) Func {
 			return errors, nil
 		}
 
-		bags := map[string]map[string]any{}
 		for name, fields := range r.Session().ErrorBags() {
 			bag := map[string]any{}
 			for field, messages := range fields.All() {
@@ -309,19 +308,13 @@ func validationErrors(r *web.Request, all bool) Func {
 					bag[field] = messages[0]
 				}
 			}
-			bags[name] = bag
-		}
-
-		def, ok := bags[session.DefaultBag]
-		switch requested := r.Header.Get(headerErrorBag); {
-		case ok && requested != "":
-			errors[requested] = def
-		case ok:
-			maps.Copy(errors, def)
-		default:
-			for name, bag := range bags {
-				errors[name] = bag
+			if name == session.DefaultBag {
+				if requested := r.Header.Get(headerErrorBag); requested != "" {
+					return map[string]any{requested: bag}, nil
+				}
+				return bag, nil
 			}
+			errors[name] = bag
 		}
 
 		return errors, nil

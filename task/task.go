@@ -141,8 +141,15 @@ func NewGroup(ctx context.Context) *Group {
 // group's context, which is canceled when any function in g returns an error
 // or panics.
 func (g *Group) Go(fn func(ctx context.Context) error) {
+	g.start(func(ctx context.Context) error {
+		_, err := result(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) })
+		return err
+	})
+}
+
+func (g *Group) start(work func(context.Context) error) {
 	g.wg.Go(func() {
-		if _, err := result(g.ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) }); err != nil {
+		if err := work(g.ctx); err != nil {
 			g.once.Do(func() {
 				g.first = err
 				g.cancel(err)
@@ -177,39 +184,24 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 		panic(fmt.Sprintf("task.Map: the limit is %d, but it must be at least 1, such as 5", limit))
 	}
 	results := make([]R, len(items))
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	var (
-		wg    sync.WaitGroup
-		next  atomic.Int64
-		once  sync.Once
-		first error
-	)
-	fail := func(err error) {
-		once.Do(func() {
-			first = err
-			cancel(err)
-		})
-	}
+	g := NewGroup(ctx)
+	var next atomic.Int64
 	for range min(limit, len(items)) {
-		wg.Go(func() {
+		g.start(func(ctx context.Context) error {
 			for i := int(next.Add(1) - 1); i < len(items); i = int(next.Add(1) - 1) {
 				if ctx.Err() != nil {
-					fail(cause.Of(ctx))
-					return
+					return cause.Of(ctx)
 				}
 				var err error
 				if results[i], err = result(ctx, func(ctx context.Context) (R, error) { return fn(ctx, items[i]) }); err != nil {
-					fail(err)
-					return
+					return err
 				}
 			}
+			return nil
 		})
 	}
-	wg.Wait()
-	if first != nil {
-		return nil, first
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	return results, nil

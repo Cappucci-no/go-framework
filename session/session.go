@@ -317,17 +317,18 @@ func (s *Session) AgeFlash() {
 	s.payload.FlashOld, s.payload.FlashNew = s.payload.FlashNew, nil
 }
 
-// passwordFields are left out of old input at any nesting depth, so a password
-// is never written to the session's store or sent back in a form.
-var passwordFields = []string{"password", "password_confirmation", "current_password"}
-
 // FlashInput flashes form input for the next request so a form can repopulate
 // what the visitor typed. Password fields (password, password_confirmation,
 // current_password) at any nesting depth and top-level _form are excluded
 // automatically.
 func (s *Session) FlashInput(input map[string]any) {
 	copied, _ := jsonCopy(input).(map[string]any)
-	s.flashCopied(oldInputKey, scrubInputMap(copied, true))
+	if copied == nil {
+		copied = map[string]any{}
+	}
+	delete(copied, "_form")
+	scrubPasswords(copied)
+	s.flashCopied(oldInputKey, copied)
 }
 
 func (s *Session) flashCopied(key string, value any) {
@@ -339,30 +340,19 @@ func (s *Session) flashCopied(key string, value any) {
 	s.payload.FlashOld = without(s.payload.FlashOld, key)
 }
 
-func scrubInputMap(input map[string]any, root bool) map[string]any {
-	kept := make(map[string]any, len(input))
-	for key, value := range input {
-		if slices.Contains(passwordFields, key) || (root && key == "_form") {
-			continue
-		}
-		kept[key] = scrubInputValue(value)
-	}
-
-	return kept
-}
-
-func scrubInputValue(value any) any {
+func scrubPasswords(value any) {
 	switch v := value.(type) {
 	case map[string]any:
-		return scrubInputMap(v, false)
-	case []any:
-		kept := make([]any, len(v))
-		for i, item := range v {
-			kept[i] = scrubInputValue(item)
+		delete(v, "password")
+		delete(v, "password_confirmation")
+		delete(v, "current_password")
+		for _, item := range v {
+			scrubPasswords(item)
 		}
-		return kept
-	default:
-		return value
+	case []any:
+		for _, item := range v {
+			scrubPasswords(item)
+		}
 	}
 }
 

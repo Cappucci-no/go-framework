@@ -188,14 +188,7 @@ func (r *routeListCommand) Run(_ context.Context, c *console.Console) error {
 	}
 
 	if r.asJSON {
-		encoded, err := json.Marshal(rows)
-		if err != nil {
-			return err
-		}
-
-		c.Line(string(encoded))
-
-		return nil
+		return printJSON(c, rows)
 	}
 
 	if len(rows) == 0 {
@@ -358,14 +351,7 @@ func (e *eventListCommand) Run(_ context.Context, c *console.Console) error {
 	}
 
 	if e.asJSON {
-		encoded, err := json.Marshal(rows)
-		if err != nil {
-			return err
-		}
-
-		c.Line(string(encoded))
-
-		return nil
+		return printJSON(c, rows)
 	}
 
 	if len(rows) == 0 {
@@ -548,4 +534,14 @@ func (a *App) commandCache(args []string) (*cache.Cache, string, error) {
 func table(c *console.Console, headers []string, rows [][]string) {
 	out := c.Stdout()
 	c.Line(strings.TrimSuffix(terminal.Table(headers, rows, terminal.Detect(out), terminal.Columns(out)), "\n"))
+}
+
+func printJSON(c *console.Console, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	c.Line(string(encoded))
+
+	return nil
 }

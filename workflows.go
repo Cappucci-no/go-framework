@@ -2,7 +2,6 @@ package laravel
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -155,13 +154,8 @@ func (l *workflowListCommand) Run(ctx context.Context, c *console.Console) error
 				listed[i].WakeAt = run.WakeAt
 			}
 		}
-		encoded, err := json.Marshal(listed)
-		if err != nil {
-			return err
-		}
-		c.Line(string(encoded))
 
-		return nil
+		return printJSON(c, listed)
 	}
 	if len(runs) == 0 {
 		c.Info("No workflow runs found.")
@@ -225,13 +219,7 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 		return err
 	}
 	if s.asJSON {
-		encoded, err := json.Marshal(workflow.NewRunInfo(run, entries))
-		if err != nil {
-			return err
-		}
-		c.Line(string(encoded))
-
-		return nil
+		return printJSON(c, workflow.NewRunInfo(run, entries))
 	}
 	showRun(c, run)
 	if len(entries) > 0 {

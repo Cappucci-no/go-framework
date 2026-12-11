@@ -105,11 +105,9 @@ func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token s
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
 		values["updated_at"] = db.Raw("updated_at")
 	}
-	if _, err := model.Query[U]().Where("id", "=", (*user).AuthIdentifier()).Update(ctx, values); err != nil {
-		return err
-	}
+	_, err := model.Query[U]().Where("id", "=", (*user).AuthIdentifier()).Update(ctx, values)
 
-	return nil
+	return err
 }
 
 // MarkEmailAsVerified sets the email_verified_at column for user to the

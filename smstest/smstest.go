@@ -23,6 +23,7 @@ package smstest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,12 +87,9 @@ func (f *Fake) Queued() []sms.QueuedMessage {
 // match.
 func (f *Fake) AssertSent(match func(message sms.Message) bool) {
 	f.t.Helper()
-	for _, message := range f.Sent() {
-		if match(message) {
-			return
-		}
+	if !slices.ContainsFunc(f.Sent(), match) {
+		f.t.Errorf("smstest: expected a matching text message to be sent, but none was. Recorded:\n%s", f.describe())
 	}
-	f.t.Errorf("smstest: expected a matching text message to be sent, but none was. Recorded:\n%s", f.describe())
 }
 
 // AssertSentTimes fails the test unless the number of sent text messages
@@ -112,12 +110,9 @@ func (f *Fake) AssertSentTimes(count int) {
 //	})
 func (f *Fake) AssertQueued(match func(message sms.QueuedMessage) bool) {
 	f.t.Helper()
-	for _, message := range f.Queued() {
-		if match(message) {
-			return
-		}
+	if !slices.ContainsFunc(f.Queued(), match) {
+		f.t.Errorf("smstest: expected a matching text message to be queued, but none was. Recorded:\n%s", f.describe())
 	}
-	f.t.Errorf("smstest: expected a matching text message to be queued, but none was. Recorded:\n%s", f.describe())
 }
 
 // AssertQueuedTimes fails the test unless the number of queued text messages

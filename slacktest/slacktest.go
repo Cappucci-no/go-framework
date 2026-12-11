@@ -22,6 +22,7 @@ package slacktest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,12 +71,9 @@ func (f *Fake) Sent() []slack.Post {
 //	})
 func (f *Fake) AssertSent(match func(post slack.Post) bool) {
 	f.t.Helper()
-	for _, post := range f.Sent() {
-		if match(post) {
-			return
-		}
+	if !slices.ContainsFunc(f.Sent(), match) {
+		f.t.Errorf("slacktest: expected a matching Slack message to be posted, but none was. Posted:\n%s", describe(f.Sent()))
 	}
-	f.t.Errorf("slacktest: expected a matching Slack message to be posted, but none was. Posted:\n%s", describe(f.Sent()))
 }
 
 // AssertSentTimes fails the test unless the total number of posted messages

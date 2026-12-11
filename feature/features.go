@@ -588,9 +588,5 @@ func (m *memo) forget(feature, scope string) {
 func (m *memo) forgetFeature(feature string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for pair := range m.values {
-		if pair.Feature == feature {
-			delete(m.values, pair)
-		}
-	}
+	maps.DeleteFunc(m.values, func(pair Pair, _ any) bool { return pair.Feature == feature })
 }

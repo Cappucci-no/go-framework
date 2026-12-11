@@ -58,9 +58,7 @@ func (o *output) push(kind int, p []byte) {
 		o.buffers[kind].Write(p)
 	}
 	if w := o.writers[kind]; w != nil && o.writeErr == nil {
-		if _, err := w.Write(p); err != nil {
-			o.writeErr = err
-		}
+		_, o.writeErr = w.Write(p)
 	}
 	if !o.keep {
 		return

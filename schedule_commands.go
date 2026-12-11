@@ -3,7 +3,6 @@ package laravel
 import (
 	"cmp"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -317,13 +316,7 @@ func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time
 		rows = append(rows, r)
 	}
 
-	encoded, err := json.Marshal(rows)
-	if err != nil {
-		return err
-	}
-	c.Line(string(encoded))
-
-	return nil
+	return printJSON(c, rows)
 }
 
 // fromNow says how far next is from now, such as 5 minutes from now.

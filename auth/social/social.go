@@ -257,20 +257,14 @@ func (f *flow) authorization(login pendingLogin, options Options) (string, error
 	// The authorization URL may carry parameters of its own, such as a
 	// tenant, which the login's parameters join.
 	query := authorize.Query()
-	for name, values := range options.Params {
-		query[name] = values
-	}
-	for name, value := range map[string]string{
-		"client_id":             f.client.ClientID,
-		"redirect_uri":          login.CallbackURL,
-		"response_type":         "code",
-		"scope":                 strings.Join(scopes, " "),
-		"state":                 login.State,
-		"code_challenge":        base64.RawURLEncoding.EncodeToString(challenge[:]),
-		"code_challenge_method": "S256",
-	} {
-		query.Set(name, value)
-	}
+	maps.Copy(query, options.Params)
+	query.Set("client_id", f.client.ClientID)
+	query.Set("redirect_uri", login.CallbackURL)
+	query.Set("response_type", "code")
+	query.Set("scope", strings.Join(scopes, " "))
+	query.Set("state", login.State)
+	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
+	query.Set("code_challenge_method", "S256")
 	authorize.RawQuery = query.Encode()
 
 	return authorize.String(), nil
@@ -380,7 +374,7 @@ func sessionKey(provider Provider) string {
 	return "_social." + string(provider)
 }
 
-type fakeKey struct{}
+type fakeKey Provider
 
 type fake struct {
 	profile *Profile
@@ -397,31 +391,18 @@ func Fake(ctx context.Context, provider Provider, profile *Profile) context.Cont
 	faked := *profile
 	faked.Provider = provider
 
-	return withFake(ctx, provider, fake{profile: &faked})
+	return context.WithValue(ctx, fakeKey(provider), fake{profile: &faked})
 }
 
 // FakeDenied returns a copy of ctx that short-circuits social login for
 // provider like [Fake], causing [User] to return [ErrDenied] as if the user
 // cancelled authorization at the provider.
 func FakeDenied(ctx context.Context, provider Provider) context.Context {
-	return withFake(ctx, provider, fake{err: ErrDenied})
-}
-
-func withFake(ctx context.Context, provider Provider, outcome fake) context.Context {
-	// A copy leaves the contexts that already hold fakes as they are.
-	outer, _ := ctx.Value(fakeKey{}).(map[Provider]fake)
-	fakes := maps.Clone(outer)
-	if fakes == nil {
-		fakes = map[Provider]fake{}
-	}
-	fakes[provider] = outcome
-
-	return context.WithValue(ctx, fakeKey{}, fakes)
+	return context.WithValue(ctx, fakeKey(provider), fake{err: ErrDenied})
 }
 
 func fakeOf(ctx context.Context, provider Provider) (fake, bool) {
-	fakes, _ := ctx.Value(fakeKey{}).(map[Provider]fake)
-	outcome, ok := fakes[provider]
+	outcome, ok := ctx.Value(fakeKey(provider)).(fake)
 
 	return outcome, ok
 }

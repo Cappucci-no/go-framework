@@ -242,7 +242,7 @@ func (f Field) String() string {
 	}
 
 	rv := reflect.ValueOf(f.Value)
-	if tm, ok := textMarshalerOf(rv); ok {
+	if tm, ok := scalar.TextMarshaler(rv); ok {
 		if text, err := tm.MarshalText(); err == nil {
 			return string(text)
 		}
@@ -252,15 +252,9 @@ func (f Field) String() string {
 		return rv.String()
 	case rv.Kind() == reflect.Bool:
 		return strconv.FormatBool(rv.Bool())
-	case rv.CanInt():
-		return strconv.FormatInt(rv.Int(), 10)
-	case rv.CanUint():
-		return strconv.FormatUint(rv.Uint(), 10)
-	case rv.CanFloat():
-		return strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
 	}
 
-	return ""
+	return scalar.NumberString(rv)
 }
 
 // NumberText returns the original spelling of a submitted number when
@@ -844,7 +838,7 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 			b.WriteString("/1;")
 			return true
 		}
-		if tm, ok := textMarshalerOf(rv); ok {
+		if tm, ok := scalar.TextMarshaler(rv); ok {
 			if text, err := tm.MarshalText(); err == nil {
 				writeTagged(b, 'M', string(text))
 				return true
@@ -996,27 +990,6 @@ func writeTagged(b *strings.Builder, tag byte, s string) {
 	b.WriteByte(':')
 	b.WriteString(s)
 	b.WriteByte(';')
-}
-
-func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
-	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
-		return nil, false
-	}
-	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
-		return tm, true
-	}
-	if rv.CanAddr() && rv.Addr().CanInterface() {
-		if tm, ok := rv.Addr().Interface().(encoding.TextMarshaler); ok {
-			return tm, true
-		}
-	}
-	if reflect.PointerTo(rv.Type()).Implements(textMarshalerType) {
-		cp := reflect.New(rv.Type())
-		cp.Elem().Set(rv)
-		return cp.Interface().(encoding.TextMarshaler), true
-	}
-
-	return nil, false
 }
 
 // sameness returns a key that two values share when Repeated counts them as

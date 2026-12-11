@@ -186,11 +186,7 @@ func checkJSONLimits(raw []byte, maxFields int, maxKeyBytes int64) error {
 
 	for {
 		depth := dec.StackDepth()
-		var parentKind jsontext.Kind
-		var parentLen int64
-		if depth > 0 {
-			parentKind, parentLen = dec.StackIndex(depth)
-		}
+		parentKind, parentLen := dec.StackIndex(depth)
 
 		tok, err := dec.ReadToken()
 		if err != nil {
@@ -313,12 +309,7 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 	var copied, prevEnd int64
 
 	for {
-		depth := dec.StackDepth()
-		var parentKind jsontext.Kind
-		var parentLen int64
-		if depth > 0 {
-			parentKind, parentLen = dec.StackIndex(depth)
-		}
+		parentKind, parentLen := dec.StackIndex(dec.StackDepth())
 
 		tok, err := dec.ReadToken()
 		if err == io.EOF {
@@ -347,23 +338,17 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 			continue
 		}
 
-		if depth > 0 {
-			if parentKind == '{' && parentLen%2 == 0 {
-				path = path[:parents[len(parents)-1]]
-				if len(parents) > 1 {
-					path = append(path, '.')
-				}
+		if parentKind == '[' || parentKind == '{' && parentLen%2 == 0 {
+			path = path[:parents[len(parents)-1]]
+			if len(parents) > 1 {
+				path = append(path, '.')
+			}
+			if parentKind == '{' {
 				path = append(path, tok.String()...)
 				prevEnd = end
 				continue
 			}
-			if parentKind == '[' {
-				path = path[:parents[len(parents)-1]]
-				if len(parents) > 1 {
-					path = append(path, '.')
-				}
-				path = strconv.AppendInt(path, parentLen, 10)
-			}
+			path = strconv.AppendInt(path, parentLen, 10)
 		}
 
 		if kind == '{' || kind == '[' {
@@ -385,7 +370,7 @@ func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, erro
 			key = string(path)
 		}
 
-		changed := applyJSONTransforms(key, value, transforms)
+		changed := transformValue(value, key, "", transforms, false, nil)
 		if changed == value {
 			continue
 		}
@@ -434,21 +419,6 @@ func jsonScalar(tok jsontext.Token, rawToken []byte) (any, bool) {
 	}
 
 	return nil, false
-}
-
-func applyJSONTransforms(key string, value any, transforms []func(string, any) any) any {
-	current := value
-	for i, transform := range transforms {
-		current = transform(key, current)
-		if i+1 < len(transforms) {
-			switch current.(type) {
-			case map[string]any, []any:
-				return transformValue(current, key, "", transforms[i+1:], false, nil)
-			}
-		}
-	}
-
-	return current
 }
 
 func (r *Request) readForm() (map[string]any, error) {

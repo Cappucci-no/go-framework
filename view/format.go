@@ -180,7 +180,10 @@ func goSyntax(out *strings.Builder, v reflect.Value, inside map[uintptr]bool, de
 		return
 	}
 
-	item := func() {
+	item := func(i int) {
+		if i > 0 {
+			out.WriteString(",")
+		}
 		out.WriteString("\n" + strings.Repeat("  ", depth+1))
 	}
 	end := func(n int) {
@@ -213,10 +216,7 @@ func goSyntax(out *strings.Builder, v reflect.Value, inside map[uintptr]bool, de
 	case reflect.Struct:
 		out.WriteString(v.Type().String() + "{")
 		for i := range v.NumField() {
-			if i > 0 {
-				out.WriteString(",")
-			}
-			item()
+			item(i)
 			out.WriteString(v.Type().Field(i).Name + ": ")
 			goSyntax(out, v.Field(i), inside, depth+1)
 		}
@@ -228,10 +228,7 @@ func goSyntax(out *strings.Builder, v reflect.Value, inside map[uintptr]bool, de
 		}
 		out.WriteString(v.Type().String() + "{")
 		for i := range v.Len() {
-			if i > 0 {
-				out.WriteString(",")
-			}
-			item()
+			item(i)
 			goSyntax(out, v.Index(i), inside, depth+1)
 		}
 		end(v.Len())
@@ -246,10 +243,7 @@ func goSyntax(out *strings.Builder, v reflect.Value, inside map[uintptr]bool, de
 		})
 		out.WriteString(v.Type().String() + "{")
 		for i, key := range keys {
-			if i > 0 {
-				out.WriteString(",")
-			}
-			item()
+			item(i)
 			goSyntax(out, key, inside, depth+1)
 			out.WriteString(": ")
 			goSyntax(out, v.MapIndex(key), inside, depth+1)
