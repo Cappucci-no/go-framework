@@ -24,7 +24,7 @@ func CreateTable(ctx context.Context) error {
 
 	return schema.Create(ctx, tableName, func(table *schema.Blueprint) {
 		table.String("id").Primary()
-		table.BigInteger("user_id").Nullable().Index()
+		table.ForeignID("user_id").Nullable().Index()
 		table.String("ip_address").Length(45).Nullable()
 		table.Text("user_agent").Nullable()
 		table.LongText("payload")

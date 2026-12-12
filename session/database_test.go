@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -90,6 +91,55 @@ func TestTheDatabaseStoreCollectsOnlyExpiredSessions(t *testing.T) {
 		}
 		if payload, err := store.Read(ctx, fresh); string(payload) != `{"cart":3}` || err != nil {
 			t.Errorf("the fresh session read as %q (%v)", payload, err)
+		}
+	})
+}
+
+func TestTheSessionsTableCanReferenceTheUsersPrimaryKey(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB, _ *session.DatabaseStore) {
+		ctx := conn.Context(t.Context())
+		for _, table := range []string{"sessions", "sessiontest_users"} {
+			if err := conn.Schema().DropIfExists(ctx, table); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() {
+			_ = conn.Schema().DropIfExists(context.Background(), "sessions")
+			_ = conn.Schema().DropIfExists(context.Background(), "sessiontest_users")
+		})
+		if err := conn.Schema().Create(ctx, "sessiontest_users", func(table *db.Blueprint) {
+			table.ID()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.CreateTable(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Alter(ctx, "sessions", func(table *db.Blueprint) {
+			table.Foreign("user_id").References("sessiontest_users").CascadeOnDelete()
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := db.Table("sessiontest_users").Insert(ctx, db.Values{"id": 7}); err != nil {
+			t.Fatal(err)
+		}
+		store := session.NewDatabaseStore(conn, "sessions", time.Hour)
+		user, guest := session.NewID(), session.NewID()
+		for id, userID := range map[string]string{user: "7", guest: ""} {
+			if err := store.Write(ctx, id, []byte(`{}`), session.Write{UserID: userID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.Table("sessiontest_users").WhereEq("id", 7).Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := db.Table("sessions").Pluck[string](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{guest}, ids); diff != "" {
+			t.Errorf("sessions after deleting the user differ (-want +got):\n%s", diff)
 		}
 	})
 }
