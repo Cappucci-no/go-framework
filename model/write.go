@@ -12,6 +12,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/event"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/scope"
 )
 
@@ -457,18 +458,24 @@ func Delete[T any](ctx context.Context, m *T) error {
 }
 
 // Is reports whether a and b represent the same database row by comparing
-// their non-zero primary keys while ignoring other fields:
+// their non-zero primary keys and, for structs embedding [Model], the
+// connection that returned each row:
 //
 //	fromAuthor := model.Is(comment.User, post.User)
 //
-// Is returns false if either pointer is nil or has a zero primary key.
+// Is returns false if either pointer is nil, either key is zero, or only
+// one of the models has a recorded connection.
 func Is[T any](a, b *T) bool {
 	if a == nil || b == nil {
 		return false
 	}
 	s := schemaOf[T]()
-	ka, okA := keyValue(s.key.Value(reflect.ValueOf(a).Elem()))
-	kb, okB := keyValue(s.key.Value(reflect.ValueOf(b).Elem()))
+	va, vb := reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem()
+	if s.stateIndex != nil && !modelstate.SameConnection(s.state(va), s.state(vb)) {
+		return false
+	}
+	ka, okA := keyValue(s.key.Value(va))
+	kb, okB := keyValue(s.key.Value(vb))
 
 	return okA && okB && !reflect.ValueOf(ka).IsZero() && keyString(ka) == keyString(kb)
 }
@@ -485,6 +492,9 @@ func Is[T any](a, b *T) bool {
 func Replicate[T any](m T) T {
 	s := writeSchema[T]("Replicate")
 	v := WithoutRelations(reflect.ValueOf(m))
+	if s.stateIndex != nil {
+		*s.state(v) = Model{}
+	}
 	for _, f := range []*field{&s.key, s.createdAt, s.updatedAt} {
 		if f != nil {
 			unshared(v, f.Index).SetZero()
@@ -521,7 +531,7 @@ func Refresh[T any](ctx context.Context, m *T) error {
 	var held []string
 	v := reflect.ValueOf(m).Elem()
 	for _, r := range s.relations {
-		if field := v.FieldByIndex(r.index); !field.IsNil() {
+		if s.holds(v, r) {
 			held = append(held, r.name)
 		}
 	}

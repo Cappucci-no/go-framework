@@ -7,6 +7,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/hooks"
+	"go.laravel.com/internal/modelstate"
 )
 
 // KeyField returns the ID struct field of model type t for reflection-based
@@ -70,7 +71,11 @@ func init() {
 func WithoutRelations(m reflect.Value) reflect.Value {
 	copied := reflect.New(m.Type()).Elem()
 	copied.Set(m)
-	for _, r := range schemaFor(m.Type()).relations {
+	s := schemaFor(m.Type())
+	if s.stateIndex != nil {
+		modelstate.Clear(unshared(copied, s.stateIndex).Addr().Interface().(*Model))
+	}
+	for _, r := range s.relations {
 		copied.FieldByIndex(r.index).SetZero()
 		for _, a := range r.aggregates {
 			copied.FieldByIndex(a.index).SetZero()

@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/middleware"
+	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -290,6 +291,36 @@ func TestAnInertiaVisitReceivesThePageAsJSON(t *testing.T) {
 			"version":     "v1",
 			"sharedProps": []string{"errors", "head"},
 		})
+}
+
+func TestInertiaDistinguishesUnloadedAndMissingRelationships(t *testing.T) {
+	type Editor struct {
+		ID int64 `json:"id"`
+	}
+	type Post struct {
+		model.Model
+		ID       int64   `json:"id"`
+		EditorID *int64  `json:"-"`
+		Editor   *Editor `json:"editedBy,omitzero" model:"belongs_to"`
+		Owner    *Editor `json:"-" model:"belongs_to,foreign_key=editor_id"`
+	}
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/posts", func(r *web.Request) *web.Response {
+			posts := []Post{{ID: 1}, {ID: 2}, {ID: 3}}
+			if err := model.Load(r, &posts[1], "editor", "owner"); err != nil {
+				return web.Fail(err)
+			}
+			model.Associate(&posts[2], "editor", &Editor{ID: 42})
+
+			return inertia.Render("Posts/Index", inertia.Props{"posts": posts})
+		})
+	}})
+
+	visit(client).Get("/posts").AssertOK().AssertInertia("Posts/Index").AssertProp("posts", []any{
+		map[string]any{"id": 1},
+		map[string]any{"id": 2, "editedBy": nil},
+		map[string]any{"id": 3, "editedBy": map[string]any{"id": 42}},
+	})
 }
 
 func TestFlashDataLastsUntilAPageShowsIt(t *testing.T) {

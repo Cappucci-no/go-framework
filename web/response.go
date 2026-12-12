@@ -19,6 +19,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
 )
@@ -76,7 +77,7 @@ func HTML(html string) *Response {
 // Content-Type "application/json". If marshaling fails, the response renders
 // as a 500 Internal Server Error.
 func JSON(value any) *Response {
-	body, err := json.Marshal(value)
+	body, err := json.Marshal(value, modelstate.JSON)
 	res := newResponse("application/json", body)
 	if err != nil {
 		res.err = fmt.Errorf("web: encoding a JSON response: %w", err)

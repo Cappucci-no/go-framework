@@ -52,6 +52,8 @@ func (Video) MorphName() string { return "clip" }
 func (*Video) commentable() {}
 
 type Remark struct {
+	model.Model
+
 	ID              int64  `json:"id"`
 	Body            string `json:"body"`
 	CommentableType string `json:"commentable_type"`
@@ -233,7 +235,7 @@ func TestMorphToLoadsTheModelEachTypeColumnNames(t *testing.T) {
 		if err := model.LoadMissing(ctx, &remarks[0], "commentable"); err != nil {
 			t.Fatal(err)
 		}
-		if err := model.Load(ctx, &orphan, "commentable"); err != nil || orphan.Commentable != nil {
+		if err := model.Load(ctx, &orphan, "commentable"); err != nil || orphan.Commentable != nil || !orphan.RelationLoaded("commentable") {
 			t.Errorf("Load set the orphan's parent to %v (%v), want nil, since episode 99 is gone", orphan.Commentable, err)
 		}
 	})
@@ -265,7 +267,14 @@ func TestMorphToAnUnknownTypeIsAnError(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err := model.Query[Remark]().With("commentable").Get(ctx)
+		lost, err := model.Query[Remark]().WhereEq("body", "Lost").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = model.Load(ctx, &lost, "commentable")
+		if lost.RelationLoaded("commentable") {
+			t.Error("a failed morph load marked the relationship as loaded")
+		}
 		want := `model: a Remark's commentable_type is "podcast", but no model in laravel.Options.Morphs that implements model_test.Commentable has that morph name`
 		if err == nil || err.Error() != want {
 			t.Errorf("loading a remark on a podcast returned %v, want %q", err, want)

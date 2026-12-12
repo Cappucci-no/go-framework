@@ -1,10 +1,12 @@
 // Package model reads and writes database rows as Go structs. A model is a
-// plain struct with an ID field, and its table name defaults to the plural
+// struct that embeds [Model] and has an ID field. Its table name defaults to the plural
 // snake_case form of the type name (for example, BlogPost maps to blog_posts).
 // Define a TableName() string method to use a different table name. Columns
 // map to struct fields using the same rules as the db package.
 //
 //	type Post struct {
+//		model.Model
+//
 //		ID          int64      `json:"id"`
 //		Title       string     `json:"title"`
 //		Votes       int64      `json:"votes" db:",default"`
@@ -105,9 +107,20 @@ import (
 	"uuid"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/str"
 )
+
+// Model remembers a row's database connection for [Is] and tracks which
+// relationships [Builder.With], [Load], and [Associate] have populated.
+// Embed Model by value to call post.RelationLoaded("user") even when
+// post.User is nil. Model adds no columns to the table.
+//
+// Plain structs without Model can still be queried and saved. For those
+// structs [LoadMissing] and [Refresh] use non-nil fields to identify loaded
+// relationships, and [Is] compares only primary keys.
+type Model = modelstate.Model
 
 // schema is what the package knows about a model type, or about an element
 // type that embeds a model and holds its join row, such as UserRole. An
@@ -137,6 +150,7 @@ type schema struct {
 	createdAt, updatedAt *field
 	relations            []*relation
 	relationByName       map[string]*relation
+	stateIndex           []int
 	// embeds are the fields tagged db:",embed", which span several columns.
 	embeds []embed
 	// model is the model's type: the type itself, or the model an element
@@ -220,6 +234,7 @@ func readSchema(t reflect.Type) *schema {
 	}
 
 	s := &schema{typ: t, name: t.Name(), table: db.TableName(t.Name()), model: t}
+	s.stateIndex = modelstate.Index(t)
 	embedded, join, isElement := elementOf(t)
 	if isElement {
 		s.name, s.table, s.model = embedded.Type.Name(), db.TableName(embedded.Type.Name()), embedded.Type
@@ -391,7 +406,7 @@ func holdsJoinRow(t reflect.Type) bool {
 // scans each row into: t embedded, then the join row's columns, which the
 // query selects as laravel_join_0 and on, then extra.
 func (s *schema) rowType(t reflect.Type, extra ...reflect.StructField) reflect.Type {
-	fields := []reflect.StructField{{Name: "Model", Type: t, Anonymous: true}}
+	fields := []reflect.StructField{{Name: "Record", Type: t, Anonymous: true}}
 	if s.join != nil {
 		for i, f := range s.join.fields {
 			fields = append(fields, reflect.StructField{Name: "LaravelJoin" + strconv.Itoa(i), Type: f.typ, Tag: reflect.StructTag(`db:"laravel_join_` + strconv.Itoa(i) + `"`)})

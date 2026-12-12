@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.laravel.com/internal/modelstate"
 )
 
 // Cursor marks the boundary row where a cursor page starts by storing the
@@ -281,7 +283,7 @@ func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
 		NextPageURL: p.url(p.next),
 		PrevCursor:  encoded(p.previous),
 		PrevPageURL: p.url(p.previous),
-	})
+	}, modelstate.JSON)
 }
 
 func encoded(c Cursor) *string {

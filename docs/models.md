@@ -48,7 +48,7 @@
 
 Laravel includes a built-in object-relational mapper (ORM) for working with your database using plain Go structs. Each database table has a corresponding model that lets you query, insert, update, and delete records cleanly without writing boilerplate SQL.
 
-A model is a Go struct where each field maps to a column and each instance represents a row. Models build on the same [query builder](queries.md) used for raw tables and require no base struct or code generation.
+A model is a Go struct that represents a row in a database table. Embed `model.Model` so Laravel tracks which connection returned the row and which [relationships](model-relationships.md#reading-loaded-relationships) you've loaded. You define the columns yourself, including the primary key and timestamps.
 
 Before getting started, [configure your database](database.md#configuration) and create the model's table with a [migration](migrations.md). Models live in your application's `models` package, one file per model, alongside the included `User` model:
 
@@ -56,9 +56,15 @@ Before getting started, [configure your database](database.md#configuration) and
 // models/post.go
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 type Post struct {
+	model.Model
+
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Title       string     `json:"title"`
@@ -106,7 +112,9 @@ func Index(r *web.Request) *web.Response {
 <a name="declaring-models"></a>
 ## Declaring models
 
-A model is a Go struct with an `ID` field and a field for each [column](#defining-fields). Each field's Go type determines how its column is read and written, and nullable columns are pointers (`*T`).
+Declare an `ID` field and a field for each additional [column](#defining-fields). Each field's Go type determines how Laravel reads and writes the column. The embedded `model.Model` adds no database columns or JSON fields.
+
+You may also query and save a struct without `model.Model`. In that case, Laravel can only tell a relationship was loaded when its field is non-nil, and `model.Is` compares primary keys alone.
 
 Models serialize to JSON using standard `json` struct tags. To control which fields appear in JSON and Inertia responses, check out [Serializing models](#serializing-models).
 
@@ -123,6 +131,8 @@ Laravel infers table and column names by convention, so most models require no o
 
 ```go
 type Person struct {
+	model.Model
+
 	ID    int64  `json:"id"`
 	Admin bool   `json:"admin" db:"is_admin"`
 	Notes string `json:"-" db:"-"`
@@ -151,7 +161,7 @@ If you set a `uuid.UUID`, `db:",uuid"`, or `db:",ulid"` key yourself before crea
 <a name="defining-fields"></a>
 ### Defining fields
 
-Each field on a model struct corresponds to a column in its database table. Use pointers (`*T`) for nullable columns, and tag columns that have a database default value with `db:",default"` so you can omit them when creating records.
+Use pointers (`*T`) for nullable columns, and tag columns that have a database default value with `db:",default"` so you can omit them when creating records.
 
 For example, an `Invoice` model might combine numbers, exact decimals, calendar dates, IP addresses, and timestamps:
 
@@ -165,10 +175,13 @@ import (
 	"uuid"
 
 	"go.laravel.com/date"
+	"go.laravel.com/model"
 	"go.laravel.com/numeric"
 )
 
 type Invoice struct {
+	model.Model
+
 	ID         uuid.UUID       `json:"id"`
 	Number     string          `json:"number"`
 	Subtotal   numeric.Decimal `json:"subtotal"`
@@ -209,6 +222,8 @@ Tag those fields with `db:",default"`. When a tagged field holds its zero value,
 
 ```go
 type Order struct {
+	model.Model
+
 	ID        int64     `json:"id"`
 	Status    string    `json:"status" db:",default"`
 	CreatedAt time.Time `json:"created_at"`
@@ -236,6 +251,8 @@ To store an enum in a text column, define a string type with constants for each 
 // models/customer.go
 package models
 
+import "go.laravel.com/model"
+
 type Plan string
 
 const (
@@ -244,6 +261,8 @@ const (
 )
 
 type Customer struct {
+	model.Model
+
 	ID    int64  `json:"id"`
 	Email string `json:"email"`
 	Plan  Plan   `json:"plan"`
@@ -265,6 +284,8 @@ type Preferences struct {
 }
 
 type User struct {
+	model.Model
+
 	ID          int64                `json:"id"`
 	Email       string               `json:"email"`
 	Preferences db.JSON[Preferences] `json:"preferences"`
@@ -304,6 +325,8 @@ type Money struct {
 }
 
 type Order struct {
+	model.Model
+
 	ID       int64 `json:"id"`
 	Total    Money `json:"total" db:",embed"`
 	Refunded Money `json:"refunded" db:"refund,embed"`
@@ -632,7 +655,11 @@ To sort rows in a custom domain order rather than alphabetically or numerically 
 // models/ticket.go
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 type Priority string
 
@@ -644,6 +671,8 @@ const (
 )
 
 type Ticket struct {
+	model.Model
+
 	ID        int64     `json:"id"`
 	Priority  Priority  `json:"priority"`
 	CreatedAt time.Time `json:"created_at"`
@@ -676,7 +705,9 @@ for _, comment := range post.Comments {
 }
 ```
 
-`model.Is` compares primary keys and ignores in-memory field changes, returning `false` when either pointer is `nil` or either model has a zero ID. To compare field values in tests, use `==` or `cmp.Diff`.
+`model.Is` compares the primary keys and the database connections that returned the records. For example, a user from your archive database and a user from your main database may both have an ID of `1`. Laravel treats them as different users. A transaction and its parent connection count as the same connection.
+
+Changing a field such as `Name` doesn't affect the comparison. `model.Is` returns `false` if either pointer is `nil`, either ID is zero, or only one model has a recorded connection. The connection you pass through the context still determines where subsequent queries run.
 
 <a name="finding-a-model-from-a-route"></a>
 ## Finding a model from a route
@@ -850,6 +881,8 @@ To retrieve a record matching a set of attributes or create it if no matching ro
 ```go
 // models/tag.go
 type Tag struct {
+	model.Model
+
 	ID        int64     `json:"id"`
 	Slug      string    `json:"slug"`
 	Name      string    `json:"name"`
@@ -1174,6 +1207,8 @@ To hide sensitive columns such as password hashes, remember tokens, or internal 
 ```go
 // models/user.go
 type User struct {
+	model.Model
+
 	ID            int64     `json:"id"`
 	Name          string    `json:"name"`
 	Email         string    `json:"email"`
@@ -1220,11 +1255,14 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/model"
 )
 
 var ErrLocked = errors.New("the article is locked")
 
 type Article struct {
+	model.Model
+
 	ID        int64     `json:"id"`
 	Title     string    `json:"title"`
 	Slug      string    `json:"slug"`

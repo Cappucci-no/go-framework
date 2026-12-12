@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/modelstate"
 )
 
 // Page describes which page of results to load, how many items belong on a
@@ -529,7 +531,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		PrevPageURL:  p.pages.previousURL(),
 		To:           to,
 		Total:        p.total,
-	})
+	}, modelstate.JSON)
 }
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
@@ -668,7 +670,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 		PerPage:        p.PerPage(),
 		PrevPageURL:    p.pages.previousURL(),
 		To:             to,
-	})
+	}, modelstate.JSON)
 }
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.

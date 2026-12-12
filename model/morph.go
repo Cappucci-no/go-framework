@@ -208,7 +208,6 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 	keys := map[string][]any{}
 	seen := make(map[string]struct{}, len(models))
 	for i, m := range models {
-		m.FieldByIndex(r.index).SetZero()
 		name, hasName := keyValue(typ.Value(m))
 		id, hasID := keyValue(key.Value(m))
 		if !hasName || !hasID {
@@ -251,9 +250,11 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 	}
 
 	for i, m := range models {
-		if parent, ok := found[refs[i]]; ok {
-			m.FieldByIndex(r.index).Set(parent)
+		parent, ok := found[refs[i]]
+		if !ok {
+			parent = reflect.Zero(r.typ)
 		}
+		s.setRelation(m, r, parent)
 	}
 
 	return nil
@@ -284,7 +285,7 @@ func (s *schema) associateMorph(v reflect.Value, r *relation, parent any) {
 	}
 	copied := reflect.New(p.Type())
 	copied.Elem().Set(p)
-	v.FieldByIndex(r.index).Set(copied)
+	s.setRelation(v, r, copied)
 }
 
 // queryFor returns the clauses that WithQuery gave the model t of a

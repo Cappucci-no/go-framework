@@ -50,7 +50,7 @@ func Associate[T any](m *T, relation string, parent any) {
 	}
 	copied := reflect.New(related.model)
 	copied.Elem().Set(p)
-	v.FieldByIndex(r.index).Set(copied)
+	s.setRelation(v, r, copied)
 }
 
 // Associated reports whether m's belongs_to or morph_to relationship currently

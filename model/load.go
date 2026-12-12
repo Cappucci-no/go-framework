@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/modelstate"
 )
 
 // loading is what a read loads into the models it returns: relationships,
@@ -124,16 +125,13 @@ func LoadManyQuery[T, R any](ctx context.Context, models []T, relation string, c
 	return query[T]().WithQuery(relation, clauses).loadAll(ctx, models)
 }
 
-// LoadMissing loads only the requested relationships whose fields on m are
-// currently nil, preserving already-loaded relationships without running extra
-// queries:
+// LoadMissing loads only relationships that m doesn't already hold:
 //
 //	err := model.LoadMissing(ctx, &post, "user")
 //
-// Because a missing belongs_to or has_one record leaves the pointer field nil,
-// LoadMissing queries it again. For dotted paths, nested relationships are
-// loaded onto every related model whose nested field is nil, even if the
-// parent relationship was already loaded.
+// It skips non-nil fields and relationships that [Model] remembers loading,
+// even when no record matched. For dotted paths it checks each level, including
+// nested relationships on parents that were already loaded.
 func LoadMissing[T any](ctx context.Context, m *T, relations ...string) error {
 	b := query[T]().With(relations...)
 
@@ -148,12 +146,27 @@ func LoadManyMissing[T any](ctx context.Context, models []T, relations ...string
 	return b.schema.loadMissing(ctx, elems(reflect.ValueOf(models)), b.loading.loads)
 }
 
-// loadMissing loads each relationship into the models whose field for it
-// is nil, then its nested relationships into every related model.
+func (s *schema) state(m reflect.Value) *Model {
+	return db.Field{Index: s.stateIndex}.Value(m).Addr().Interface().(*Model)
+}
+
+func (s *schema) holds(m reflect.Value, r *relation) bool {
+	return !m.FieldByIndex(r.index).IsNil() || s.stateIndex != nil && s.state(m).RelationLoaded(r.name)
+}
+
+func (s *schema) setRelation(m reflect.Value, r *relation, value reflect.Value) {
+	m.FieldByIndex(r.index).Set(value)
+	if s.stateIndex != nil {
+		modelstate.Mark(s.state(m), r.name)
+	}
+}
+
+// loadMissing loads each relationship into the models that need it,
+// then its nested relationships into every related model.
 func (s *schema) loadMissing(ctx context.Context, models []reflect.Value, loads []load) error {
 	for _, g := range groups(loads) {
 		r := s.relation(g.name)
-		missing := slices.DeleteFunc(slices.Clone(models), func(m reflect.Value) bool { return !m.FieldByIndex(r.index).IsNil() })
+		missing := slices.DeleteFunc(slices.Clone(models), func(m reflect.Value) bool { return s.holds(m, r) })
 		if len(missing) > 0 {
 			if err := s.loadRelation(ctx, missing, &group{name: g.name}); err != nil {
 				return err
@@ -308,20 +321,19 @@ func (s *schema) loadRelation(ctx context.Context, models []reflect.Value, g *gr
 		if key, ok := keyValue(local.Value(m)); ok {
 			matched = matches[keyString(key)]
 		}
-		target := m.FieldByIndex(r.index)
-		switch {
-		case r.typ.Kind() == reflect.Pointer:
-			target.SetZero()
+		var value reflect.Value
+		if r.typ.Kind() == reflect.Pointer {
+			value = reflect.Zero(r.typ)
 			if len(matched) > 0 {
-				target.Set(matched[0].Addr())
+				value = matched[0].Addr()
 			}
-		default:
-			list := reflect.MakeSlice(r.typ, len(matched), len(matched))
+		} else {
+			value = reflect.MakeSlice(r.typ, len(matched), len(matched))
 			for j, match := range matched {
-				list.Index(j).Set(match)
+				value.Index(j).Set(match)
 			}
-			target.Set(list)
 		}
+		s.setRelation(m, r, value)
 	}
 
 	return nil

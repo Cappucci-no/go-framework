@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"go.laravel.com/internal/modelstate"
 	"go.laravel.com/str"
 )
 
@@ -224,6 +225,7 @@ type fieldSpec struct {
 
 type structScanMeta struct {
 	scansWhole      bool
+	model           []int
 	fields          []Field
 	specs           []fieldSpec
 	byColumn        map[string]int
@@ -281,6 +283,7 @@ func buildScanMeta(t reflect.Type) *structScanMeta {
 	}
 
 	m := &structScanMeta{
+		model:           modelstate.Index(t),
 		fields:          fields,
 		specs:           specs,
 		byColumn:        byColumn,
@@ -687,7 +690,12 @@ func scanOne(rows *rows, dst any, from source) error {
 		dests = make([]any, len(columns))
 	}
 
-	return scanRowPlan(rows, plan, dests, &discard, elem, nil)
+	scan := func() error { return scanRowPlan(rows, plan, dests, &discard, elem, nil) }
+	if hasPlan && plan.meta.model != nil {
+		return modelstate.ScanInto(elem, plan.meta.model, scan)
+	}
+
+	return scan()
 }
 
 // scansWhole reports whether t scans as a single column value rather than a
@@ -697,6 +705,18 @@ func scansWhole(t reflect.Type) bool {
 }
 
 func scanRowPlan(rows *rows, plan *scanPlan, dests []any, discard *any, elem reflect.Value, keys *keyScan) error {
+	if err := scanRow(rows, plan, dests, discard, elem, keys); err != nil {
+		return err
+	}
+	if plan != nil && plan.meta.model != nil {
+		m := field(elem, plan.meta.model).Addr().Interface().(*modelstate.Model)
+		modelstate.ReadFrom(m, rows.db.pool)
+	}
+
+	return nil
+}
+
+func scanRow(rows *rows, plan *scanPlan, dests []any, discard *any, elem reflect.Value, keys *keyScan) error {
 	if keys == nil {
 		if plan == nil {
 			return rows.Scan(rows.db.target(elem))

@@ -6,6 +6,44 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="unreleased"></a>
+## Unreleased
+
+<a name="unreleased-behavioral-changes"></a>
+### Behavioral changes and optional cleanups
+
+<a name="tracking-loaded-relationships"></a>
+#### Embed `model.Model` to track loaded relationships
+
+Embed `model.Model` by value in each model in `models/`, including `models.User`. You may upgrade one model at a time. Plain structs keep their previous behavior, and no database migration is required.
+
+For example, add the `go.laravel.com/model` import and the embedded field to `models/post.go`. Keep your existing columns, relationships, and tags:
+
+```go
+package models
+
+import "go.laravel.com/model"
+
+type Post struct {
+	model.Model
+
+	ID       int64  `json:"id"`
+	EditorID *int64 `json:"editor_id"`
+	Editor   *User  `json:"editor,omitzero" model:"belongs_to"`
+}
+```
+
+If you construct models by position, switch to named fields before adding the embed. For example, replace `Post{1, nil, nil}` with `Post{ID: 1}`.
+
+**What to search for:** `LoadMissing`, `LoadManyMissing`, `Refresh`, `model.Is`, and tests that assert which relationships appear in JSON or Inertia responses.
+
+- If you check `post.Editor == nil` to decide whether to load the editor, use [`!post.RelationLoaded("editor")`](model-relationships.md#checking-whether-a-relationship-is-loaded) instead. A nil `post.Editor` can also mean the query found no editor.
+- `LoadMissing` and `LoadManyMissing` skip relationships that returned no match, even after you change the foreign key. If you relied on a second query, use `Load` or `LoadMany` instead. `Refresh` now queries those relationships again when it reloads the model.
+- With `json:"editor,omitzero"`, `web.JSON` and Inertia still omit an unloaded editor but now send `"editor": null` when no editor matched. Update clients to accept `null`. Go's `json.Marshal` still omits both nil values.
+- [`model.Is`](models.md#comparing-models) now compares connections as well as primary keys. If a test compares a database record with `Post{ID: 1}`, compare the IDs directly or fetch both models from the same connection.
+
+---
+
 <a name="v0-3-0"></a>
 ## v0.3.0
 
